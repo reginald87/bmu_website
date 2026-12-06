@@ -4,41 +4,41 @@
 <meta charset="UTF-8">
 <style>
   @page {
-    size: A4;
-    margin: 20mm 15mm;
+    size: A4 landscape;
+    margin: 12mm;
     @frame watermark {
       -pdf-frame-content: watermark_content;
       left: 50mm; top: 100mm; width: 110mm; height: 80mm;
     }
   }
-  body { font-family: 'Helvetica', 'Arial', sans-serif; font-size: 10pt; color: #222; }
+  body { font-family: 'Helvetica', 'Arial', sans-serif; font-size: 9pt; color: #222; }
   #watermark_content {
     color: #ddd; font-size: 60pt; font-weight: bold; text-align: center;
     -pdf-rotate: -30; opacity: 0.15;
   }
-  .header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #A51C30; padding-bottom: 15px; }
-  .header img { height: 60px; }
-  .header h1 { font-size: 16pt; color: #1E1E1E; margin: 5px 0 2px; text-transform: uppercase; }
-  .header h2 { font-size: 12pt; color: #A51C30; margin: 2px 0; font-weight: normal; }
-  .header p { font-size: 9pt; color: #666; margin: 2px 0; }
-  .title { text-align: center; font-size: 14pt; font-weight: bold; color: #1E1E1E; margin: 15px 0; text-transform: uppercase; letter-spacing: 2px; }
-  .student-info { width: 100%; margin-bottom: 15px; border: 1px solid #ccc; padding: 8px; }
-  .student-info td { padding: 3px 8px; font-size: 9pt; }
-  .student-info .label { font-weight: bold; color: #555; width: 120px; }
-  table.courses { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9pt; }
-  table.courses th { background: #1E1E1E; color: white; padding: 6px 4px; text-align: center; font-size: 8pt; text-transform: uppercase; }
-  table.courses td { padding: 4px; border-bottom: 1px solid #ddd; text-align: center; }
+  .header { text-align: center; margin-bottom: 12px; border-bottom: 2px solid #A51C30; padding-bottom: 8px; }
+  .header img { max-width: 120px; max-height: 120px; height: auto; }
+  .header h1 { font-size: 14pt; color: #1E1E1E; margin: 5px 0 2px; text-transform: uppercase; }
+  .header h2 { font-size: 10pt; color: #A51C30; margin: 2px 0; font-weight: normal; }
+  .header p { font-size: 8pt; color: #666; margin: 2px 0; }
+  .title { text-align: center; font-size: 12pt; font-weight: bold; color: #1E1E1E; margin: 12px 0; text-transform: uppercase; letter-spacing: 1px; }
+  .student-info { width: 100%; margin-bottom: 12px; border: 1px solid #ccc; padding: 6px; }
+  .student-info td { padding: 2px 6px; font-size: 8pt; }
+  .student-info .label { font-weight: bold; color: #555; width: 100px; }
+  table.courses { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 8pt; }
+  table.courses th { background: #1E1E1E; color: white; padding: 4px 3px; text-align: center; font-size: 7pt; text-transform: uppercase; }
+  table.courses td { padding: 3px 3px; border-bottom: 1px solid #ddd; text-align: center; }
   table.courses td.left { text-align: left; }
   table.courses tr:nth-child(even) { background: #f9f9f9; }
-  .semester-header { background: #f0f0f0; padding: 6px 8px; margin-top: 12px; font-weight: bold; font-size: 10pt; border-left: 3px solid #A51C30; }
-  .gpa-row { text-align: right; font-weight: bold; padding: 4px 8px; font-size: 9pt; }
-  .summary { margin-top: 20px; border-top: 2px solid #1E1E1E; padding-top: 10px; }
+  .semester-header { background: #f0f0f0; padding: 5px 8px; margin-top: 10px; font-weight: bold; font-size: 9pt; border-left: 3px solid #A51C30; }
+  .gpa-row { text-align: right; font-weight: bold; padding: 3px 8px; font-size: 8pt; }
+  .summary { margin-top: 15px; border-top: 2px solid #1E1E1E; padding-top: 8px; }
   .summary table { width: 100%; }
-  .summary td { padding: 3px 8px; font-size: 10pt; }
+  .summary td { padding: 2px 8px; font-size: 9pt; }
   .summary .value { font-weight: bold; text-align: right; }
-  .footer { position: fixed; bottom: 0; width: 100%; text-align: center; font-size: 7pt; color: #999; border-top: 1px solid #ccc; padding-top: 4px; }
-  .seal { text-align: center; margin-top: 20px; }
-  .seal .stamp { display: inline-block; border: 2px solid #A51C30; border-radius: 50%; width: 80px; height: 80px; line-height: 80px; font-size: 7pt; color: #A51C30; font-weight: bold; text-transform: uppercase; }
+  .footer { position: fixed; bottom: 0; width: 100%; text-align: center; font-size: 6pt; color: #999; border-top: 1px solid #ccc; padding-top: 3px; }
+  .seal { text-align: center; margin-top: 15px; }
+  .seal .stamp { display: inline-block; border: 2px solid #A51C30; border-radius: 50%; width: 70px; height: 70px; line-height: 70px; font-size: 6pt; color: #A51C30; font-weight: bold; text-transform: uppercase; }
 </style>
 </head>
 <body>

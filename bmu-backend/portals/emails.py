@@ -129,6 +129,28 @@ def notify_results_published(student, session, semester, gpa):
     )
 
 
+def notify_transfer_update(transfer, heading, body, recipient=None, next_steps=None):
+    """Notify a party in a department transfer workflow."""
+    if recipient is None:
+        recipient = transfer.student.email
+    return _send_notification(
+        recipient=recipient,
+        subject=f"Department Transfer — {transfer.student.full_name}",
+        heading=heading,
+        body=body,
+        name=transfer.student.full_name,
+        details=[
+            {'label': 'From', 'value': f"{transfer.from_department.name} — {transfer.from_program.title}"},
+            {'label': 'To', 'value': f"{transfer.to_department.name} — {transfer.to_program.title}"},
+            {'label': 'Level entering', 'value': str(transfer.level_entered)},
+            {'label': 'Status', 'value': transfer.get_status_display()},
+        ],
+        next_steps=next_steps or 'Log in to the portal to review the transfer.',
+        action_url=f'{PORTAL_BASE}/portals/student',
+        action_label='View transfer',
+    )
+
+
 def notify_scholarship_updated(record, verified, note=None):
     """Notify the student of a scholarship verification outcome."""
     student = record.student

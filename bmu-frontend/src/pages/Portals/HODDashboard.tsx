@@ -77,6 +77,9 @@ export const HODDashboard = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {[
                 { title: 'Approve Results', desc: 'Review and approve submitted results', link: '/portals/hod/approve-results', icon: CheckSquare },
+                { title: 'Result Summary', desc: 'View department result statistics', link: '/portals/hod/results-summary', icon: BarChart3 },
+                { title: 'Department Results', desc: 'View all student results in department', link: '/portals/hod/department-results', icon: BookOpen },
+                { title: 'Result Archive', desc: 'Search and print published results', link: '/portals/hod/results-archive', icon: BookOpen },
                 { title: 'Course List', desc: 'View department courses and schedules', link: '#', icon: BookOpen },
                 { title: 'Lecturer Management', desc: 'Manage departmental lecturers', link: '#', icon: UserCheck },
                 { title: 'Reports', desc: 'Department performance analytics', link: '#', icon: BarChart3 },

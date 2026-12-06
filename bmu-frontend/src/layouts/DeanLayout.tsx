@@ -3,12 +3,13 @@ import { Outlet, Link, useLocation } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import {
   GraduationCap, Bell, User, LogOut, Menu, X,
-  Globe, CheckSquare
+  Globe, CheckSquare, BookOpen
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 
 const navItems = [
   { label: 'Dashboard', icon: Globe, link: '/portals/dean' },
+  { label: 'Academic Management', icon: BookOpen, link: '/portals/dean/academic-management' },
   { label: 'Approve Results', icon: CheckSquare, link: '/portals/dean/approve-results' },
 ];
 

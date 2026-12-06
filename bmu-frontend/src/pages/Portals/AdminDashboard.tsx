@@ -173,6 +173,9 @@ export const AdminDashboard = () => {
               <a href="/portals/admin/defaulter-report" className="px-4 py-2 bg-primary-600 text-white text-sm font-medium hover:bg-primary-600/90 transition flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4" /> Defaulter Report
               </a>
+              <a href="/portals/admin/hostels" className="px-4 py-2 bg-primary-600 text-white text-sm font-medium hover:bg-primary-600/90 transition flex items-center gap-2">
+                <Building className="w-4 h-4" /> Hostel Management
+              </a>
             </div>
           </div>
       </div>

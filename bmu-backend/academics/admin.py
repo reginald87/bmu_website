@@ -158,8 +158,8 @@ class ProgramAdmissionRequirementInline(admin.TabularInline):
 
 @admin.register(Program)
 class ProgramAdmin(admin.ModelAdmin):
-    list_display = ['title', 'degree', 'level', 'college', 'duration', 'is_active', 'applications_open']
-    list_filter = ['level', 'category', 'is_active', 'applications_open', 'college']
+    list_display = ['title', 'degree', 'level', 'curriculum_framework', 'college', 'duration', 'is_active', 'applications_open']
+    list_filter = ['level', 'category', 'curriculum_framework', 'is_active', 'applications_open', 'college']
     list_editable = ['applications_open']
     search_fields = ['title', 'degree', 'college__name', 'department__name']
     prepopulated_fields = {'slug': ('title',)}
@@ -177,8 +177,8 @@ class ApplicationFeeAdmin(admin.ModelAdmin):
 
 @admin.register(Course)
 class CourseAdmin(admin.ModelAdmin):
-    list_display = ['code', 'title', 'credit_units', 'course_type', 'level', 'capacity', 'enrolled_count', 'is_active']
-    list_filter = ['course_type', 'level', 'is_active', 'department']
+    list_display = ['code', 'title', 'credit_units', 'course_type', 'is_gst', 'level', 'capacity', 'enrolled_count', 'is_active']
+    list_filter = ['course_type', 'is_gst', 'level', 'is_active', 'department']
     search_fields = ['code', 'title']
     filter_horizontal = ['programs', 'prerequisites']
 

@@ -2488,27 +2488,9 @@ def list_funded_projects(request, organization: Optional[int] = None, year: Opti
 @public_router.get("/funded-projects/{id}", response=FundedProjectSchema)
 def get_funded_project(request, id: int):
     """Get a specific funded project with gallery images"""
-    project = get_object_or_404(
+    return get_object_or_404(
         FundedProject.objects.select_related('organization').prefetch_related('gallery_images'),
         id=id, is_active=True
-    )
-    return FundedProjectSchema(
-        id=project.id,
-        title=project.title,
-        organization_id=project.organization_id,
-        organization_name=project.organization.acronym or project.organization.name,
-        amount=project.amount,
-        principal_investigator=project.principal_investigator,
-        impact=project.impact,
-        year=project.year,
-        status=project.status,
-        description=project.description,
-        image=project.image.url if project.image else None,
-        completion_date=project.completion_date.isoformat() if project.completion_date else None,
-        gallery_images=[
-            FundedProjectImageSchema(image=img.image.url, caption=img.caption, order=img.order)
-            for img in project.gallery_images.all()
-        ],
     )
 
 
@@ -3725,6 +3707,7 @@ class StudentResultSchema(Schema):
     gpa: float
     cgpa: float
     academic_status: str
+    degree_classification: Optional[str] = None
     is_published: bool
 
 
@@ -5095,6 +5078,24 @@ class CourseRegistrationSchema(Schema):
     dean_name: Optional[str] = None
     created_at: datetime
     courses: List[dict] = []
+    curriculum_framework: Optional[str] = None
+    min_credit_units: Optional[int] = None
+    max_credit_units: Optional[int] = None
+
+    @staticmethod
+    def resolve_curriculum_framework(obj):
+        program = getattr(obj.student, 'program', None)
+        return program.curriculum_framework if program else None
+
+    @staticmethod
+    def resolve_min_credit_units(obj):
+        program = getattr(obj.student, 'program', None)
+        return program.min_credit_units if program else None
+
+    @staticmethod
+    def resolve_max_credit_units(obj):
+        program = getattr(obj.student, 'program', None)
+        return program.max_credit_units if program else None
 
     @staticmethod
     def resolve_advisor_name(obj):
@@ -5118,6 +5119,7 @@ class CourseRegistrationSchema(Schema):
             'course_title': rc.course.title,
             'credit_units': rc.course.credit_units,
             'is_compulsory': rc.is_compulsory,
+            'is_gst': rc.course.is_gst,
             'approval_status': rc.approval_status,
             'rejection_reason': rc.rejection_reason,
         } for rc in RegistrationCourse.objects.filter(registration=obj).select_related('course')]
@@ -5130,6 +5132,7 @@ class AvailableCourseSchema(Schema):
     credit_units: int
     level: int
     course_type: str
+    is_gst: bool = False
     semester: str
     capacity: int
     enrolled_count: int
@@ -5194,11 +5197,13 @@ def init_registration(request):
         },
     )
 
-    # Auto-load compulsory courses if new
-    if created:
+    # Auto-load compulsory + GST courses for new or draft registrations
+    if created or reg.status == 'draft':
         from portals.services import RegistrationService
         svc = RegistrationService(reg)
-        svc.load_compulsory_courses()
+        if created:
+            svc.load_compulsory_courses()
+        svc.load_gst_courses()
 
     return CourseRegistrationSchema.from_orm(reg)
 
@@ -5252,12 +5257,34 @@ def available_courses(request):
         )
 
     from portals.models import StudentCourse
-    courses = Course.objects.filter(
+    from django.db.models import Exists, OuterRef
+    base_qs = Course.objects.filter(
         level=profile.current_level,
         is_active=True,
     ).filter(
         Q(semester=semester) | Q(semester='both')
-    ).prefetch_related('schedules', 'prerequisites')
+    )
+
+    # Scope to courses offered in the student's program; GST courses are
+    # university-wide, and courses with no program links stay open/legacy.
+    program = getattr(request.user, 'program', None)
+    if program:
+        has_link = Course.programs.through.objects.filter(course_id=OuterRef('pk'))
+        courses = base_qs.annotate(_has_programs=Exists(has_link)).filter(
+            Q(programs=program) | Q(_has_programs=False)
+        ).distinct().prefetch_related('schedules', 'prerequisites')
+    else:
+        courses = base_qs.prefetch_related('schedules', 'prerequisites')
+
+    # Exclude courses already satisfied via transfer credit awards
+    from academics.models import CreditAward
+    satisfied_course_ids = set(
+        CreditAward.objects.filter(student=request.user)
+        .exclude(target_curriculum_course__course__isnull=True)
+        .values_list('target_curriculum_course__course_id', flat=True)
+    )
+    if satisfied_course_ids:
+        courses = courses.exclude(id__in=satisfied_course_ids)
 
     result = []
     for c in courses:
@@ -5283,6 +5310,7 @@ def available_courses(request):
             'credit_units': c.credit_units,
             'level': c.level,
             'course_type': c.course_type,
+            'is_gst': c.is_gst,
             'semester': c.semester,
             'capacity': c.capacity,
             'enrolled_count': c.enrolled_count,
@@ -5312,6 +5340,14 @@ def add_course_to_registration(request, data: AddCourseInput):
         return {"error": "No active draft registration"}
 
     course = get_object_or_404(Course, id=data.course_id)
+
+    # Block courses already satisfied via transfer credit awards
+    from academics.models import CreditAward
+    if CreditAward.objects.filter(
+        student=request.user,
+        target_curriculum_course__course=course,
+    ).exists():
+        return {"error": f"{course.code} is already satisfied via transfer credit"}
 
     from portals.services import RegistrationService, RegistrationError
     svc = RegistrationService(reg)
@@ -5965,72 +6001,429 @@ def student_clearance(request):
     }
 
 
+def _current_session():
+    from django.utils import timezone
+    now = timezone.now()
+    return f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}"
+
+
+def _allocation_dict(a):
+    return {
+        'id': a.id,
+        'hostel_name': a.hostel_name,
+        'room_number': a.room_number,
+        'bed_space': a.bed_space,
+        'status': a.status,
+        'status_display': a.get_status_display(),
+        'allocation_type': a.allocation_type,
+        'allocation_type_display': a.get_allocation_type_display(),
+        'payment_status': a.payment_status,
+        'payment_amount': float(a.payment_amount),
+        'payment_deadline': a.payment_deadline.isoformat() if a.payment_deadline else None,
+        'paid_at': a.paid_at.isoformat() if a.paid_at else None,
+        'requested_at': a.requested_at.isoformat(),
+        'allocated_at': a.allocated_at.isoformat() if a.allocated_at else None,
+        'responded_at': a.responded_at.isoformat() if a.responded_at else None,
+    }
+
+
 @auth_router.get("/student/hostel")
 def student_hostel(request):
-    """Get the student's hostel allocation for the current session."""
-    from django.utils import timezone
+    """Get the student's hostel allocation + eligibility for the current session."""
     from portals.models import HostelAllocation
-    now = timezone.now()
-    academic_year = f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}"
+    from portals.services import HostelService
+    session = _current_session()
     allocation = HostelAllocation.objects.filter(
-        student=request.user, session=academic_year,
-    ).first()
+        student=request.user, session=session,
+    ).order_by('-requested_at').first()
+    eligibility = HostelService.check_eligibility(request.user, session)
     return {
-        'session': academic_year,
-        'allocation': {
-            'id': allocation.id,
-            'hostel_name': allocation.hostel_name,
-            'room_number': allocation.room_number,
-            'bed_space': allocation.bed_space,
-            'status': allocation.status,
-            'status_display': allocation.get_status_display(),
-            'requested_at': allocation.requested_at.isoformat(),
-            'allocated_at': allocation.allocated_at.isoformat() if allocation.allocated_at else None,
-        } if allocation else None,
+        'session': session,
+        'allocation': _allocation_dict(allocation) if allocation else None,
+        'eligibility': eligibility,
+        'fee_amount': 100000,
+        'payment_days': 4,
     }
 
 
-class HostelRequestInput(Schema):
-    hostel_name: str
-
-
-@auth_router.post("/student/hostel/request")
-def request_hostel(request, data: HostelRequestInput):
-    """Request hostel accommodation for the current session."""
-    from django.utils import timezone
-    from portals.models import HostelAllocation
-    now = timezone.now()
-    academic_year = f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}"
-
-    existing = HostelAllocation.objects.filter(
-        student=request.user, session=academic_year, status__in=['pending', 'allocated'],
-    ).first()
-    if existing:
-        return {"error": f"You already have a {existing.get_status_display().lower()} hostel request", "id": existing.id}
-
-    allocation = HostelAllocation.objects.create(
-        student=request.user,
-        session=academic_year,
-        hostel_name=data.hostel_name.strip(),
-        status='pending',
-    )
+@auth_router.get("/student/hostel/availability")
+def student_hostel_availability(request):
+    """Browse available hostels/bed spaces for the student's gender."""
+    from portals.services import HostelService
+    session = _current_session()
+    gender = HostelService.get_student_gender(request.user)
+    hostels = HostelService.get_available_hostels(session, gender)
+    total_available = sum(h['total_available'] for h in hostels)
     return {
-        "message": "Hostel request submitted successfully",
-        "id": allocation.id,
-        "status": allocation.status,
+        'session': session,
+        'gender': gender,
+        'hostels': hostels,
+        'total_available': total_available,
+        'no_spaces': total_available == 0,
+        'message': 'No available bed spaces for this academic session' if total_available == 0 else None,
     }
+
+
+@auth_router.get("/student/hostel/room/{room_id}/spaces")
+def student_hostel_room_spaces(request, room_id: int):
+    """List bed spaces in a specific room."""
+    from portals.services import HostelService
+    session = _current_session()
+    try:
+        return HostelService.get_room_bed_spaces(room_id, session)
+    except Exception:
+        return {'error': 'Room not found'}
+
+
+class HostelApplyInput(Schema):
+    session: str = ''
+
+
+@auth_router.post("/student/hostel/apply")
+def student_hostel_apply(request, data: HostelApplyInput):
+    """Apply for hostel — system auto-assigns first available space."""
+    from portals.services import HostelService
+    session = data.session or _current_session()
+    result = HostelService.apply_for_hostel(request.user, session)
+    if 'error' in result:
+        return result
+    return result
+
+
+@auth_router.post("/student/hostel/{allocation_id}/accept")
+def student_hostel_accept(request, allocation_id: int):
+    """Accept an offered allocation."""
+    from portals.services import HostelService
+    result = HostelService.student_accept(allocation_id, request.user)
+    if 'error' in result:
+        return result
+    return result
+
+
+@auth_router.post("/student/hostel/{allocation_id}/reject")
+def student_hostel_reject(request, allocation_id: int):
+    """Reject an offered allocation - space returns to pool."""
+    from portals.services import HostelService
+    result = HostelService.student_reject(allocation_id, request.user)
+    if 'error' in result:
+        return result
+    return result
 
 
 @auth_router.post("/student/hostel/{allocation_id}/cancel")
-def cancel_hostel(request, allocation_id: int):
-    """Cancel a pending hostel request."""
+def student_hostel_cancel(request, allocation_id: int):
+    """Cancel a pending application."""
     from portals.models import HostelAllocation
     allocation = get_object_or_404(HostelAllocation, id=allocation_id, student=request.user)
     if allocation.status != 'pending':
-        return {"error": "Only pending requests can be cancelled"}
+        return {"error": "Only pending applications can be cancelled"}
     allocation.status = 'cancelled'
     allocation.save(update_fields=['status'])
-    return {"message": "Hostel request cancelled"}
+    return {"message": "Hostel application cancelled"}
+
+
+@auth_router.get("/student/hostel/card")
+def student_hostel_card(request):
+    """Get allocation card data for the student's active allocation."""
+    from portals.models import HostelAllocation
+    from portals.services import HostelService
+    session = _current_session()
+    allocation = HostelAllocation.objects.filter(
+        student=request.user, session=session, status='allocated',
+    ).first()
+    if not allocation:
+        return {'error': 'No active allocation found'}
+    return HostelService.get_allocation_card_data(allocation)
+
+
+@auth_router.get("/student/hostel/rules")
+def student_hostel_rules(request):
+    """Get hostel rules and penalties."""
+    from portals.services import HostelService
+    return {'rules': HostelService.get_rules()}
+
+
+# ── Admin / Supervisor endpoints ──────────────────────────────
+
+@auth_router.get("/admin/hostels")
+def admin_hostels(request):
+    """List all hostels with room/bed occupancy overview."""
+    if request.user.role not in ('admin', 'staff', 'dean'):
+        return []
+    from portals.models import Hostel, HostelRoom, BedSpace, HostelReservation
+    from django.db.models import Count, Q
+    session = _current_session()
+    reserved_rooms = HostelService._reserved_room_ids(session)
+
+    hostels = Hostel.objects.filter(is_active=True).prefetch_related('rooms__bed_spaces')
+    result = []
+    for h in hostels:
+        total_spaces = 0
+        available = 0
+        allocated = 0
+        reserved = 0
+        rooms = []
+        for room in h.rooms.filter(is_active=True):
+            spaces = list(room.bed_spaces.all())
+            room_total = len(spaces)
+            room_avail = sum(1 for s in spaces if s.status == 'available')
+            room_alloc = sum(1 for s in spaces if s.status == 'allocated')
+            is_reserved = room.id in reserved_rooms
+            if is_reserved:
+                reserved += room_total
+            else:
+                total_spaces += room_total
+                available += room_avail
+                allocated += room_alloc
+            rooms.append({
+                'id': room.id,
+                'room_number': room.room_number,
+                'capacity': room.capacity,
+                'available': room_avail,
+                'allocated': room_alloc,
+                'is_reserved': is_reserved,
+            })
+        result.append({
+            'id': h.id,
+            'name': h.name,
+            'campus': h.campus,
+            'gender': h.gender,
+            'condition_notes': h.condition_notes,
+            'total_spaces': total_spaces,
+            'available': available,
+            'allocated': allocated,
+            'reserved_spaces': reserved,
+            'rooms': rooms,
+        })
+    return result
+
+
+class HostelCreateInput(Schema):
+    name: str
+    campus: str
+    gender: str = 'mixed'
+    condition_notes: str = ''
+
+
+@auth_router.post("/admin/hostels")
+def admin_create_hostel(request, data: HostelCreateInput):
+    """Create a new hostel building."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.models import Hostel
+    hostel = Hostel.objects.create(
+        name=data.name, campus=data.campus, gender=data.gender,
+        condition_notes=data.condition_notes,
+    )
+    return {'id': hostel.id, 'message': 'Hostel created'}
+
+
+class HostelRoomCreateInput(Schema):
+    hostel_id: int
+    room_number: str
+    beds_count: int = 4
+
+
+@auth_router.post("/admin/hostels/rooms")
+def admin_create_room(request, data: HostelRoomCreateInput):
+    """Create a room and auto-generate its bed spaces."""
+    if request.user.role not in ('admin', 'staff'):
+        return {'error': 'Admin/staff only'}
+    from portals.models import HostelRoom, BedSpace
+    try:
+        hostel = Hostel.objects.get(id=data.hostel_id, is_active=True)
+    except Hostel.DoesNotExist:
+        return {'error': 'Hostel not found'}
+
+    room = HostelRoom.objects.create(
+        hostel=hostel, room_number=data.room_number, beds_count=data.beds_count,
+    )
+    # Auto-generate bed spaces: beds_count beds × 2 positions
+    for bed_num in range(1, data.beds_count + 1):
+        for pos in ('up', 'down'):
+            BedSpace.objects.create(
+                room=room, bed_number=bed_num, position=pos, status='available',
+            )
+    return {'id': room.id, 'message': f'Room created with {data.beds_count * 2} bed spaces'}
+
+
+@auth_router.get("/admin/hostel/allocations")
+def admin_hostel_allocations(request, session: str = '', status: str = ''):
+    """List all hostel allocations for admin/supervisor/dean."""
+    if request.user.role not in ('admin', 'staff', 'dean', 'hod'):
+        return []
+    from portals.models import HostelAllocation
+    session = session or _current_session()
+    qs = HostelAllocation.objects.filter(session=session).select_related('student', 'bed_space_obj__room__hostel')
+    if status:
+        qs = qs.filter(status=status)
+    return [_allocation_dict(a) for a in qs.order_by('-requested_at')[:200]]
+
+
+class HostelApproveInput(Schema):
+    allocation_id: int
+
+
+@auth_router.post("/admin/hostel/allocations/approve")
+def admin_approve_allocation(request, data: HostelApproveInput):
+    """Approve a pending hostel application."""
+    if request.user.role not in ('admin', 'staff', 'dean'):
+        return {'error': 'Unauthorized'}
+    from portals.services import HostelService
+    result = HostelService.approve_application(data.allocation_id, request.user)
+    return result
+
+
+@auth_router.post("/admin/hostel/allocations/reject")
+def admin_reject_allocation(request, data: HostelApproveInput):
+    """Reject a pending hostel application."""
+    if request.user.role not in ('admin', 'staff', 'dean'):
+        return {'error': 'Unauthorized'}
+    from portals.services import HostelService
+    result = HostelService.reject_application(data.allocation_id, request.user)
+    return result
+
+
+class HostelManualAllocateInput(Schema):
+    student_id: int
+    bed_space_id: int
+    session: str = ''
+
+
+@auth_router.post("/admin/hostel/manual-allocate")
+def admin_manual_allocate(request, data: HostelManualAllocateInput):
+    """Manually allocate a student to a bed space (e.g., reserved room)."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.services import HostelService
+    session = data.session or _current_session()
+    result = HostelService.manual_allocate(
+        data.student_id, data.bed_space_id, session, request.user,
+    )
+    return result
+
+
+class HostelReservationInput(Schema):
+    room_id: int
+    reserved_for: str
+    purpose: str = ''
+    session: str = ''
+    notes: str = ''
+
+
+@auth_router.get("/admin/hostel/reservations")
+def admin_hostel_reservations(request, session: str = ''):
+    """List hostel room reservations."""
+    if request.user.role not in ('admin', 'staff', 'dean'):
+        return []
+    from portals.models import HostelReservation
+    session = session or _current_session()
+    qs = HostelReservation.objects.filter(session=session).select_related('room__hostel', 'created_by')
+    return [{
+        'id': r.id,
+        'room_id': r.room_id,
+        'room_number': r.room.room_number,
+        'hostel_name': r.room.hostel.name,
+        'campus': r.room.hostel.campus,
+        'reserved_for': r.reserved_for,
+        'purpose': r.purpose,
+        'session': r.session,
+        'is_active': r.is_active,
+        'notes': r.notes,
+        'created_at': r.created_at.isoformat(),
+    } for r in qs]
+
+
+@auth_router.post("/admin/hostel/reservations")
+def admin_create_reservation(request, data: HostelReservationInput):
+    """Reserve a room for a stakeholder (excluded from general pool)."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.models import HostelReservation, HostelRoom
+    try:
+        room = HostelRoom.objects.select_related('hostel').get(id=data.room_id)
+    except HostelRoom.DoesNotExist:
+        return {'error': 'Room not found'}
+    session = data.session or _current_session()
+    # Deactivate existing active reservation for this room+session
+    HostelReservation.objects.filter(room=room, session=session, is_active=True).update(is_active=False)
+    # Mark all bed spaces in room as reserved
+    from portals.models import BedSpace
+    BedSpace.objects.filter(room=room).update(status='reserved')
+    reservation = HostelReservation.objects.create(
+        room=room, reserved_for=data.reserved_for, purpose=data.purpose,
+        session=session, notes=data.notes, created_by=request.user,
+    )
+    return {'id': reservation.id, 'message': 'Room reserved'}
+
+
+@auth_router.delete("/admin/hostel/reservations/{reservation_id}")
+def admin_delete_reservation(request, reservation_id: int):
+    """Remove a reservation - room returns to general pool."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.models import HostelReservation, BedSpace
+    try:
+        res = HostelReservation.objects.get(id=reservation_id)
+    except HostelReservation.DoesNotExist:
+        return {'error': 'Reservation not found'}
+    res.is_active = False
+    res.save(update_fields=['is_active'])
+    # Release bed spaces back to available (only those not allocated)
+    BedSpace.objects.filter(room=res.room, status='reserved').update(status='available')
+    return {'message': 'Reservation removed - room returned to general pool'}
+
+
+@auth_router.post("/admin/hostel/auto-allocate")
+def admin_auto_allocate(request):
+    """Trigger auto-allocation for 100-level fee-cleared students."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.services import HostelService
+    session = _current_session()
+    count = HostelService.auto_allocate_100level(session)
+    return {'message': f'Auto-allocated {count} bed spaces', 'count': count}
+
+
+@auth_router.post("/admin/hostel/expire-unpaid")
+def admin_expire_unpaid(request):
+    """Expire allocations past payment deadline."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.services import HostelService
+    session = _current_session()
+    count = HostelService.expire_unpaid_allocations(session)
+    return {'message': f'Expired {count} unpaid allocations', 'count': count}
+
+
+@auth_router.get("/admin/hostel/rules")
+def admin_hostel_rules(request):
+    """List hostel rules."""
+    if request.user.role not in ('admin', 'staff', 'dean'):
+        return []
+    from portals.services import HostelService
+    return HostelService.get_rules()
+
+
+class HostelRuleInput(Schema):
+    title: str
+    description: str
+    penalty: str = ''
+    category: str = 'general'
+    display_order: int = 0
+
+
+@auth_router.post("/admin/hostel/rules")
+def admin_create_rule(request, data: HostelRuleInput):
+    """Create a hostel rule."""
+    if request.user.role != 'admin':
+        return {'error': 'Admin only'}
+    from portals.models import HostelRule
+    rule = HostelRule.objects.create(
+        title=data.title, description=data.description, penalty=data.penalty,
+        category=data.category, display_order=data.display_order,
+    )
+    return {'id': rule.id, 'message': 'Rule created'}
 
 
 class CPDEnrollmentCreateSchema(Schema):
@@ -6148,6 +6541,7 @@ class CourseResultSchema(Schema):
     course_code: str = ''
     course_title: str = ''
     credit_units: int = 0
+    ca_count: int = 2
     assignment_score: Optional[float] = None
     exam_score: Optional[float] = None
     total_score: Optional[float] = None
@@ -6155,6 +6549,9 @@ class CourseResultSchema(Schema):
     grade_point: Optional[float] = None
     result_status: str = 'draft'
     attendance_percentage: Optional[float] = None
+    passed: Optional[bool] = None
+    pass_mark: Optional[float] = None
+    ca_scores: List[dict] = []
 
     @staticmethod
     def resolve_student_name(obj):
@@ -6179,12 +6576,40 @@ class CourseResultSchema(Schema):
     def resolve_credit_units(obj):
         return getattr(obj, 'credit_units', 0) or (obj.course.credit_units if hasattr(obj, 'course') else 0)
 
+    @staticmethod
+    def resolve_ca_count(obj):
+        return getattr(obj, 'ca_count', 0) or (obj.course.ca_count if hasattr(obj, 'course') else 2)
+
+    @staticmethod
+    def resolve_ca_scores(obj):
+        if hasattr(obj, 'assessments'):
+            return [
+                {
+                    'ca_number': a.ca_number,
+                    'title': a.title,
+                    'score': float(a.score) if a.score is not None else None,
+                    'max_score': float(a.max_score),
+                    'weight': float(a.weight),
+                }
+                for a in obj.assessments.all()
+            ]
+        return []
+
+
+class CAScoreSchema(Schema):
+    ca_number: int
+    score: Optional[float] = None
+    title: str = ''
+    max_score: float = 100
+    weight: float = 1
+
 
 class GradeInputSchema(Schema):
     student_id: int
     assignment_score: Optional[float] = None
     exam_score: Optional[float] = None
     attendance_percentage: Optional[float] = None
+    ca_scores: List[CAScoreSchema] = []
 
 
 class GradeUploadSchema(Schema):
@@ -6206,6 +6631,7 @@ class StudentResultDetailSchema(Schema):
     gpa: float
     cgpa: float
     academic_status: str
+    degree_classification: Optional[str] = None
     is_published: bool
     courses: List[CourseResultSchema] = []
     carryover: List[dict] = []
@@ -6220,7 +6646,7 @@ def lecturer_course_students(request, session: str, semester: str, course_id: in
         return []
     students = StudentCourse.objects.filter(
         session=session, semester=semester, course_id=course_id,
-    ).select_related('student', 'course', 'student__student_profile')
+    ).select_related('student', 'course', 'student__student_profile').prefetch_related('assessments')
     return students
 
 
@@ -6228,11 +6654,12 @@ def lecturer_course_students(request, session: str, semester: str, course_id: in
 
 @auth_router.post("/lecturer/grades/save")
 def lecturer_save_grades(request, data: GradeUploadSchema):
-    """Save assignment/exam scores for a batch of students (draft)"""
+    """Save CA/exam scores for a batch of students (draft)"""
     if request.user.role not in ('faculty', 'staff', 'admin'):
         from django.http import JsonResponse
         return JsonResponse({'error': 'Unauthorized'}, status=403)
 
+    from portals.models import CourseAssessment
     updated = 0
     for entry in data.scores:
         sc = StudentCourse.objects.filter(
@@ -6241,7 +6668,24 @@ def lecturer_save_grades(request, data: GradeUploadSchema):
         ).first()
         if not sc:
             continue
-        sc.assignment_score = entry.assignment_score
+
+        # Save individual CA scores
+        if entry.ca_scores:
+            for ca in entry.ca_scores:
+                assessment, _ = CourseAssessment.objects.update_or_create(
+                    student_course=sc,
+                    ca_number=ca.ca_number,
+                    defaults={
+                        'title': ca.title,
+                        'score': ca.score,
+                        'max_score': ca.max_score,
+                        'weight': ca.weight,
+                    }
+                )
+        else:
+            # Legacy: direct assignment_score
+            sc.assignment_score = entry.assignment_score
+
         sc.exam_score = entry.exam_score
         sc.attendance_percentage = entry.attendance_percentage
         from portals.services import GradeService
@@ -6262,6 +6706,7 @@ def lecturer_submit_grades(request, data: GradeUploadSchema):
         return JsonResponse({'error': 'Unauthorized'}, status=403)
 
     from django.utils import timezone
+    from portals.models import CourseAssessment
     updated = 0
     for entry in data.scores:
         sc = StudentCourse.objects.filter(
@@ -6270,7 +6715,24 @@ def lecturer_submit_grades(request, data: GradeUploadSchema):
         ).first()
         if not sc:
             continue
-        sc.assignment_score = entry.assignment_score
+
+        # Save individual CA scores
+        if entry.ca_scores:
+            for ca in entry.ca_scores:
+                assessment, _ = CourseAssessment.objects.update_or_create(
+                    student_course=sc,
+                    ca_number=ca.ca_number,
+                    defaults={
+                        'title': ca.title,
+                        'score': ca.score,
+                        'max_score': ca.max_score,
+                        'weight': ca.weight,
+                    }
+                )
+        else:
+            # Legacy: direct assignment_score
+            sc.assignment_score = entry.assignment_score
+
         sc.exam_score = entry.exam_score
         sc.attendance_percentage = entry.attendance_percentage
         from portals.services import GradeService
@@ -6301,7 +6763,7 @@ def lecturer_courses(request, session: str, semester: str):
     ).values_list('course_id', flat=True).distinct())
     course_ids = sched_course_ids if sched_course_ids else enrolled_course_ids
     courses = Course.objects.filter(id__in=course_ids, is_active=True)
-    return [{'id': c.id, 'code': c.code, 'title': c.title, 'credit_units': c.credit_units} for c in courses]
+    return [{'id': c.id, 'code': c.code, 'title': c.title, 'credit_units': c.credit_units, 'ca_count': c.ca_count} for c in courses]
 
 
 # ── HOD: pending result approvals ─────────────────────────────
@@ -6551,6 +7013,7 @@ def student_results_detail(request):
             'gpa': float(r.gpa),
             'cgpa': float(r.cgpa),
             'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
             'is_published': r.is_published,
             'courses': [{
                 'id': sc.id,
@@ -6568,6 +7031,8 @@ def student_results_detail(request):
                 'grade_point': float(sc.grade_point) if sc.grade_point else None,
                 'result_status': sc.result_status,
                 'attendance_percentage': float(sc.attendance_percentage) if sc.attendance_percentage else None,
+                'passed': GpaService.is_course_pass(sc) if sc.grade else None,
+                'pass_mark': float(GpaService.pass_mark_for(sc.course)),
             } for sc in courses],
             'carryover': carryover,
         })
@@ -6588,6 +7053,708 @@ def student_carryover(request):
         carryover = GpaService.detect_carryover(request.user, r.session, r.semester)
         all_carryover.extend(carryover)
     return all_carryover
+
+
+# ── HOD: Department result summary ────────────────────────────
+
+@auth_router.get("/hod/results/summary")
+def hod_results_summary(request, session: str, semester: str):
+    """Department-wide result summary for HOD."""
+    if request.user.role not in ('hod', 'faculty', 'staff', 'admin'):
+        return {}
+    from academics.models import Department
+    from portals.models import StudentResult, StudentCourse
+    from django.db.models import Avg, Count, Q
+
+    # Get HOD's department
+    try:
+        dept = Department.objects.get(hod=request.user)
+    except Department.DoesNotExist:
+        dept = request.user.department
+
+    if not dept:
+        return {'error': 'No department assigned'}
+
+    # Get students in this department
+    students = User.objects.filter(
+        Q(department=dept) | Q(program__department=dept),
+        role='student', is_active=True,
+    ).distinct()
+
+    # Get published results for this session/semester
+    results = StudentResult.objects.filter(
+        student__in=students,
+        session=session,
+        semester=semester,
+        is_published=True,
+    ).select_related('student', 'student__student_profile')
+
+    # Compute summary statistics
+    total_students = results.count()
+    avg_gpa = results.aggregate(avg=Avg('gpa'))['avg'] or 0
+    avg_cgpa = results.aggregate(avg=Avg('cgpa'))['avg'] or 0
+
+    # Classification distribution
+    classification_dist = results.values('degree_classification').annotate(
+        count=Count('id')
+    ).order_by('-count')
+
+    # Academic status distribution
+    status_dist = results.values('academic_status').annotate(
+        count=Count('id')
+    ).order_by('-count')
+
+    # Top performers
+    top_performers = results.order_by('-cgpa')[:10]
+
+    # Students needing attention (probation/fail)
+    at_risk = results.filter(
+        Q(academic_status='probation') | Q(degree_classification='probation')
+    ).order_by('cgpa')[:10]
+
+    return {
+        'department': dept.name,
+        'session': session,
+        'semester': semester,
+        'total_students': total_students,
+        'average_gpa': float(f'{avg_gpa:.2f}'),
+        'average_cgpa': float(f'{avg_cgpa:.2f}'),
+        'classification_distribution': list(classification_dist),
+        'academic_status_distribution': list(status_dist),
+        'top_performers': [{
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'degree_classification': r.degree_classification,
+        } for r in top_performers],
+        'at_risk_students': [{
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'degree_classification': r.degree_classification,
+            'academic_status': r.academic_status,
+        } for r in at_risk],
+    }
+
+
+# ── Dean: Faculty result summary ──────────────────────────────
+
+@auth_router.get("/dean/results/summary")
+def dean_results_summary(request, session: str, semester: str):
+    """Faculty-wide result summary for Dean."""
+    if request.user.role not in ('dean', 'faculty', 'staff', 'admin'):
+        return {}
+    from academics.models import FacultyUnit, Department
+    from portals.models import StudentResult
+    from django.db.models import Avg, Count, Q
+
+    # Get Dean's faculty
+    try:
+        faculty = FacultyUnit.objects.get(dean=request.user)
+        depts = Department.objects.filter(faculty=faculty)
+    except FacultyUnit.DoesNotExist:
+        # If no faculty, get all departments
+        depts = Department.objects.all()
+
+    dept_ids = depts.values_list('id', flat=True)
+
+    # Get students in these departments
+    students = User.objects.filter(
+        Q(department_id__in=dept_ids) | Q(program__department_id__in=dept_ids),
+        role='student', is_active=True,
+    ).distinct()
+
+    # Get published results
+    results = StudentResult.objects.filter(
+        student__in=students,
+        session=session,
+        semester=semester,
+        is_published=True,
+    ).select_related('student', 'student__student_profile', 'student__program', 'student__program__department')
+
+    # Compute summary statistics
+    total_students = results.count()
+    avg_gpa = results.aggregate(avg=Avg('gpa'))['avg'] or 0
+    avg_cgpa = results.aggregate(avg=Avg('cgpa'))['avg'] or 0
+
+    # Classification distribution
+    classification_dist = results.values('degree_classification').annotate(
+        count=Count('id')
+    ).order_by('-count')
+
+    # Academic status distribution
+    status_dist = results.values('academic_status').annotate(
+        count=Count('id')
+    ).order_by('-count')
+
+    # Department breakdown
+    dept_breakdown = results.values(
+        'student__program__department__name'
+    ).annotate(
+        student_count=Count('student', distinct=True),
+        avg_cgpa=Avg('cgpa'),
+    ).order_by('-avg_cgpa')
+
+    # Top performers
+    top_performers = results.order_by('-cgpa')[:20]
+
+    # Students needing attention
+    at_risk = results.filter(
+        Q(academic_status='probation') | Q(degree_classification='probation')
+    ).order_by('cgpa')[:20]
+
+    return {
+        'faculty': faculty.name if faculty else 'All Faculties',
+        'session': session,
+        'semester': semester,
+        'total_students': total_students,
+        'average_gpa': float(f'{avg_gpa:.2f}'),
+        'average_cgpa': float(f'{avg_cgpa:.2f}'),
+        'classification_distribution': list(classification_dist),
+        'academic_status_distribution': list(status_dist),
+        'department_breakdown': [{
+            'department': d['student__program__department__name'] or 'Unassigned',
+            'student_count': d['student_count'],
+            'avg_cgpa': float(f'{d["avg_cgpa"]:.2f}') if d['avg_cgpa'] else 0,
+        } for d in dept_breakdown],
+        'top_performers': [{
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'department': r.student.program.department.name if r.student.program and r.student.program.department else '',
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'degree_classification': r.degree_classification,
+        } for r in top_performers],
+        'at_risk_students': [{
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'department': r.student.program.department.name if r.student.program and r.student.program.department else '',
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'degree_classification': r.degree_classification,
+            'academic_status': r.academic_status,
+        } for r in at_risk],
+    }
+
+
+# ── Result Archive ────────────────────────────────────────────
+
+@auth_router.get("/results/archive")
+def results_archive(request, session: str = '', semester: str = '', department_id: int = 0,
+                    level: int = 0, classification: str = '', search: str = ''):
+    """Searchable archive of published results."""
+    if request.user.role not in ('admin', 'staff', 'hod', 'dean', 'faculty'):
+        return []
+    from portals.models import StudentResult
+    from academics.models import Department
+    from django.db.models import Q
+
+    qs = StudentResult.objects.filter(is_published=True).select_related(
+        'student', 'student__student_profile', 'student__program', 'student__program__department'
+    ).order_by('-session', '-semester', 'student__last_name')
+
+    # Apply filters
+    if session:
+        qs = qs.filter(session=session)
+    if semester:
+        qs = qs.filter(semester=semester)
+    if level:
+        qs = qs.filter(level=level)
+    if classification:
+        qs = qs.filter(degree_classification=classification)
+    if department_id:
+        qs = qs.filter(student__program__department_id=department_id)
+    if search:
+        qs = qs.filter(
+            Q(student__first_name__icontains=search) |
+            Q(student__last_name__icontains=search) |
+            Q(student__student_profile__matric_number__icontains=search)
+        )
+
+    # Scope for HOD/Dean
+    if request.user.role in ('hod', 'dean'):
+        from api import _academic_scope
+        scope = _academic_scope(request.user)
+        if scope is not None:
+            qs = qs.filter(student__program__department_id__in=scope)
+
+    return [{
+        'id': r.id,
+        'student_id': r.student_id,
+        'student_name': r.student.full_name,
+        'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+        'department': r.student.program.department.name if r.student.program and r.student.program.department else '',
+        'program': r.student.program.title if r.student.program else '',
+        'session': r.session,
+        'semester': r.semester,
+        'level': r.level,
+        'gpa': float(r.gpa),
+        'cgpa': float(r.cgpa),
+        'academic_status': r.academic_status,
+        'degree_classification': r.degree_classification,
+        'courses_taken': r.courses_taken,
+        'total_units': r.total_units,
+        'is_published': r.is_published,
+    } for r in qs[:500]]
+
+
+# ── Result Print View (Senate Presentation) ───────────────────
+
+@auth_router.get("/results/print/{result_id}")
+def result_print_view(request, result_id: int):
+    """Get detailed result data for printing (senate presentation format)."""
+    if request.user.role not in ('admin', 'staff', 'hod', 'dean', 'faculty'):
+        return {}
+    from portals.models import StudentResult, StudentCourse
+    from portals.services import GpaService
+
+    result = get_object_or_404(StudentResult, id=result_id, is_published=True)
+    student = result.student
+
+    # Get all courses for this result
+    courses = StudentCourse.objects.filter(
+        student=student,
+        session=result.session,
+        semester=result.semester,
+        is_published=True,
+    ).select_related('course', 'course__department').order_by('course__code')
+
+    # Get carryover
+    carryover = GpaService.detect_carryover(student, result.session, result.semester)
+
+    # Get student profile
+    profile = getattr(student, 'student_profile', None)
+
+    return {
+        'student': {
+            'id': student.id,
+            'name': student.full_name,
+            'matric_number': getattr(profile, 'matric_number', ''),
+            'email': student.email,
+            'phone': getattr(profile, 'phone', ''),
+            'department': student.program.department.name if student.program and student.program.department else '',
+            'program': student.program.title if student.program else '',
+            'level': result.level,
+        },
+        'result': {
+            'session': result.session,
+            'semester': result.semester,
+            'level': result.level,
+            'gpa': float(result.gpa),
+            'cgpa': float(result.cgpa),
+            'academic_status': result.academic_status,
+            'degree_classification': result.degree_classification,
+            'courses_taken': result.courses_taken,
+            'total_units': result.total_units,
+            'is_published': result.is_published,
+        },
+        'courses': [{
+            'id': sc.id,
+            'course_code': sc.course.code,
+            'course_title': sc.course.title,
+            'credit_units': sc.course.credit_units,
+            'department': sc.course.department.name if sc.course.department else '',
+            'assignment_score': float(sc.assignment_score) if sc.assignment_score else None,
+            'exam_score': float(sc.exam_score) if sc.exam_score else None,
+            'total_score': float(sc.total_score) if sc.total_score else None,
+            'grade': sc.grade,
+            'grade_point': float(sc.grade_point) if sc.grade_point else None,
+            'passed': GpaService.is_course_pass(sc) if sc.grade else None,
+            'pass_mark': float(GpaService.pass_mark_for(sc.course)),
+        } for sc in courses],
+        'carryover': carryover,
+        'summary': {
+            'total_courses': len(courses),
+            'passed_courses': sum(1 for sc in courses if GpaService.is_course_pass(sc)),
+            'failed_courses': sum(1 for sc in courses if not GpaService.is_course_pass(sc)),
+            'total_credit_units': sum(sc.course.credit_units for sc in courses),
+            'carryover_units': sum(c['credit_units'] for c in carryover),
+        }
+    }
+
+
+# ── HOD: View all student results in department ───────────────
+
+@auth_router.get("/hod/students/results")
+def hod_students_results(request, session: str = '', semester: str = '', level: int = 0):
+    """Get all student results in HOD's department."""
+    if request.user.role not in ('hod', 'faculty', 'staff', 'admin'):
+        return []
+    from academics.models import Department
+    from portals.models import StudentResult
+    from django.db.models import Q
+
+    # Get HOD's department (use first if multiple)
+    dept = Department.objects.filter(hod=request.user).first()
+    if not dept:
+        dept = request.user.department
+
+    if not dept:
+        return []
+
+    # Get students in this department
+    students = User.objects.filter(
+        Q(department=dept) | Q(program__department=dept),
+        role='student', is_active=True,
+    ).distinct()
+
+    # Get published results
+    results = StudentResult.objects.filter(
+        student__in=students,
+        is_published=True,
+    ).select_related('student', 'student__student_profile', 'student__program', 'student__program__department')
+
+    # Apply filters
+    if session:
+        results = results.filter(session=session)
+    if semester:
+        results = results.filter(semester=semester)
+    if level:
+        results = results.filter(level=level)
+
+    results = results.order_by('student__first_name', 'student__last_name', '-session', '-semester')
+
+    # Build response with course details
+    response = []
+    for r in results:
+        # Get courses for this result
+        courses = StudentCourse.objects.filter(
+            student=r.student,
+            session=r.session,
+            semester=r.semester,
+            is_published=True,
+        ).select_related('course').order_by('course__code')
+        
+        course_list = [{
+            'course_code': sc.course.code,
+            'course_title': sc.course.title,
+            'credit_units': sc.course.credit_units,
+            'ca_score': float(sc.ca_score) if sc.ca_score else 0,
+            'exam_score': float(sc.exam_score) if sc.exam_score else 0,
+            'total_score': float(sc.total_score) if sc.total_score else 0,
+            'grade': sc.grade or '',
+            'grade_point': float(sc.grade_point) if sc.grade_point else 0,
+        } for sc in courses]
+        
+        response.append({
+            'id': r.id,
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'program': r.student.program.title if r.student.program else '',
+            'department': r.student.program.department.name if r.student.program and r.student.program.department else '',
+            'session': r.session,
+            'semester': r.semester,
+            'level': r.level,
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
+            'courses_taken': r.courses_taken,
+            'total_units': r.total_units,
+            'courses': course_list,
+        })
+    
+    return response
+
+
+# ── Dean: View all student results in faculty ────────────────
+
+@auth_router.get("/dean/students/results")
+def dean_students_results(request, session: str = '', semester: str = '', level: int = 0):
+    """Get all student results in Dean's faculty."""
+    if request.user.role not in ('dean', 'faculty', 'staff', 'admin'):
+        return []
+    from academics.models import FacultyUnit, Department
+    from portals.models import StudentResult
+    from django.db.models import Q
+
+    # Get Dean's faculty (use first if multiple)
+    faculty = FacultyUnit.objects.filter(dean=request.user).first()
+    if faculty:
+        depts = Department.objects.filter(faculty=faculty)
+    else:
+        # If no faculty, get all departments
+        depts = Department.objects.all()
+
+    dept_ids = depts.values_list('id', flat=True)
+
+    # Get students in these departments
+    students = User.objects.filter(
+        Q(department_id__in=dept_ids) | Q(program__department_id__in=dept_ids),
+        role='student', is_active=True,
+    ).distinct()
+
+    # Get published results
+    results = StudentResult.objects.filter(
+        student__in=students,
+        is_published=True,
+    ).select_related('student', 'student__student_profile', 'student__program', 'student__program__department')
+
+    # Apply filters
+    if session:
+        results = results.filter(session=session)
+    if semester:
+        results = results.filter(semester=semester)
+    if level:
+        results = results.filter(level=level)
+
+    results = results.order_by('student__first_name', 'student__last_name', '-session', '-semester')
+
+    # Build response with course details
+    response = []
+    for r in results:
+        # Get courses for this result
+        courses = StudentCourse.objects.filter(
+            student=r.student,
+            session=r.session,
+            semester=r.semester,
+            is_published=True,
+        ).select_related('course').order_by('course__code')
+        
+        course_list = [{
+            'course_code': sc.course.code,
+            'course_title': sc.course.title,
+            'credit_units': sc.course.credit_units,
+            'ca_score': float(sc.ca_score) if sc.ca_score else 0,
+            'exam_score': float(sc.exam_score) if sc.exam_score else 0,
+            'total_score': float(sc.total_score) if sc.total_score else 0,
+            'grade': sc.grade or '',
+            'grade_point': float(sc.grade_point) if sc.grade_point else 0,
+        } for sc in courses]
+        
+        response.append({
+            'id': r.id,
+            'student_id': r.student_id,
+            'student_name': r.student.full_name,
+            'matric_number': getattr(getattr(r.student, 'student_profile', None), 'matric_number', ''),
+            'program': r.student.program.title if r.student.program else '',
+            'department': r.student.program.department.name if r.student.program and r.student.program.department else '',
+            'session': r.session,
+            'semester': r.semester,
+            'level': r.level,
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
+            'courses_taken': r.courses_taken,
+            'total_units': r.total_units,
+            'courses': course_list,
+        })
+    
+    return response
+
+
+# ── HOD/Dean: View individual student transcript ──────────────
+
+@auth_router.get("/hod/student/transcript/{student_id}")
+def hod_student_transcript(request, student_id: int):
+    """Get complete transcript for a student in HOD's department."""
+    if request.user.role not in ('hod', 'faculty', 'staff', 'admin'):
+        return {}
+    from academics.models import Department
+    from portals.models import StudentResult, StudentCourse
+    from portals.services import GpaService
+
+    # Get HOD's department (use first if multiple)
+    dept = Department.objects.filter(hod=request.user).first()
+    if not dept:
+        dept = request.user.department
+
+    # Verify student is in department (admin can view all)
+    student = get_object_or_404(User, id=student_id, role='student')
+    if request.user.role != 'admin':
+        if not dept:
+            return {}
+        if student.department != dept and (not student.program or student.program.department != dept):
+            return {}
+
+    # Get all published results
+    results = StudentResult.objects.filter(student=student, is_published=True).order_by('session', 'semester')
+    if not results.exists():
+        return {}
+
+    # Build transcript data
+    semesters = []
+    for r in results:
+        courses = StudentCourse.objects.filter(
+            student=student, session=r.session, semester=r.semester, is_published=True,
+        ).select_related('course').order_by('course__code')
+        semesters.append({
+            'session': r.session,
+            'semester': r.semester,
+            'level': r.level,
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
+            'courses': [{
+                'id': sc.id,
+                'course_code': sc.course.code,
+                'course_title': sc.course.title,
+                'credit_units': sc.course.credit_units,
+                'assignment_score': float(sc.assignment_score) if sc.assignment_score else None,
+                'exam_score': float(sc.exam_score) if sc.exam_score else None,
+                'total_score': float(sc.total_score) if sc.total_score else None,
+                'grade': sc.grade,
+                'grade_point': float(sc.grade_point) if sc.grade_point else None,
+                'passed': GpaService.is_course_pass(sc) if sc.grade else None,
+            } for sc in courses],
+        })
+
+    profile = getattr(student, 'student_profile', None)
+    return {
+        'student': {
+            'id': student.id,
+            'name': student.full_name,
+            'matric_number': getattr(profile, 'matric_number', ''),
+            'email': student.email,
+            'program': student.program.title if student.program else '',
+            'department': student.program.department.name if student.program and student.program.department else '',
+        },
+        'semesters': semesters,
+        'cgpa': float(GpaService.compute_cgpa(student)),
+        'total_semesters': len(semesters),
+    }
+
+
+@auth_router.get("/dean/student/transcript/{student_id}")
+def dean_student_transcript(request, student_id: int):
+    """Get complete transcript for a student in Dean's faculty."""
+    if request.user.role not in ('dean', 'faculty', 'staff', 'admin'):
+        return {}
+    from academics.models import FacultyUnit, Department
+    from portals.models import StudentResult, StudentCourse
+    from portals.services import GpaService
+
+    # Get Dean's faculty (use first if multiple)
+    faculty = FacultyUnit.objects.filter(dean=request.user).first()
+    if faculty:
+        depts = Department.objects.filter(faculty=faculty)
+    else:
+        depts = Department.objects.all()
+
+    dept_ids = depts.values_list('id', flat=True)
+
+    # Verify student is in faculty (admin can view all)
+    student = get_object_or_404(User, id=student_id, role='student')
+    if request.user.role == 'admin':
+        pass  # Admin can view any student
+    elif student.department_id not in dept_ids and (not student.program or student.program.department_id not in dept_ids):
+        return {}
+
+    # Get all published results
+    results = StudentResult.objects.filter(student=student, is_published=True).order_by('session', 'semester')
+    if not results.exists():
+        return {}
+
+    # Build transcript data
+    semesters = []
+    for r in results:
+        courses = StudentCourse.objects.filter(
+            student=student, session=r.session, semester=r.semester, is_published=True,
+        ).select_related('course').order_by('course__code')
+        semesters.append({
+            'session': r.session,
+            'semester': r.semester,
+            'level': r.level,
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
+            'courses': [{
+                'id': sc.id,
+                'course_code': sc.course.code,
+                'course_title': sc.course.title,
+                'credit_units': sc.course.credit_units,
+                'assignment_score': float(sc.assignment_score) if sc.assignment_score else None,
+                'exam_score': float(sc.exam_score) if sc.exam_score else None,
+                'total_score': float(sc.total_score) if sc.total_score else None,
+                'grade': sc.grade,
+                'grade_point': float(sc.grade_point) if sc.grade_point else None,
+                'passed': GpaService.is_course_pass(sc) if sc.grade else None,
+            } for sc in courses],
+        })
+
+    profile = getattr(student, 'student_profile', None)
+    return {
+        'student': {
+            'id': student.id,
+            'name': student.full_name,
+            'matric_number': getattr(profile, 'matric_number', ''),
+            'email': student.email,
+            'program': student.program.title if student.program else '',
+            'department': student.program.department.name if student.program and student.program.department else '',
+        },
+        'semesters': semesters,
+        'cgpa': float(GpaService.compute_cgpa(student)),
+        'total_semesters': len(semesters),
+    }
+
+
+# ── Student: Get transcript data as JSON ──────────────────────
+
+@auth_router.get("/student/transcript/data")
+def student_transcript_data(request):
+    """Get complete transcript data for the authenticated student."""
+    if request.user.role != 'student':
+        return {}
+    from portals.models import StudentResult, StudentCourse
+    from portals.services import GpaService
+
+    student = request.user
+    results = StudentResult.objects.filter(student=student, is_published=True).order_by('session', 'semester')
+    if not results.exists():
+        return {}
+
+    # Build transcript data
+    semesters = []
+    for r in results:
+        courses = StudentCourse.objects.filter(
+            student=student, session=r.session, semester=r.semester, is_published=True,
+        ).select_related('course').order_by('course__code')
+        semesters.append({
+            'session': r.session,
+            'semester': r.semester,
+            'level': r.level,
+            'gpa': float(r.gpa),
+            'cgpa': float(r.cgpa),
+            'academic_status': r.academic_status,
+            'degree_classification': r.degree_classification,
+            'courses': [{
+                'id': sc.id,
+                'course_code': sc.course.code,
+                'course_title': sc.course.title,
+                'credit_units': sc.course.credit_units,
+                'assignment_score': float(sc.assignment_score) if sc.assignment_score else None,
+                'exam_score': float(sc.exam_score) if sc.exam_score else None,
+                'total_score': float(sc.total_score) if sc.total_score else None,
+                'grade': sc.grade,
+                'grade_point': float(sc.grade_point) if sc.grade_point else None,
+                'passed': GpaService.is_course_pass(sc) if sc.grade else None,
+            } for sc in courses],
+        })
+
+    profile = getattr(student, 'student_profile', None)
+    return {
+        'student': {
+            'id': student.id,
+            'name': student.full_name,
+            'matric_number': getattr(profile, 'matric_number', ''),
+            'email': student.email,
+            'program': student.program.title if student.program else '',
+            'department': student.program.department.name if student.program and student.program.department else '',
+        },
+        'semesters': semesters,
+        'cgpa': float(GpaService.compute_cgpa(student)),
+        'total_semesters': len(semesters),
+    }
 
 
 # --- Application / Admissions Endpoints ---
@@ -7917,6 +9084,864 @@ def _classify_degree(cgpa: float) -> str:
         return 'Third Class'
     else:
         return 'Pass'
+
+
+# ============================================================================
+# ACADEMIC MANAGEMENT (Courses, Programs, Curriculum) — admin/HOD/dean
+# ============================================================================
+
+def _academic_scope(user):
+    """Return set of department IDs the user may manage, or None for unrestricted.
+
+    admin/staff → None (all). hod → their department(s). dean → departments
+    under their faculty unit(s).
+    """
+    if user.role in ('admin', 'staff'):
+        return None
+    dept_ids = set()
+    if user.role == 'hod':
+        dept_ids.update(
+            Department.objects.filter(hod=user).values_list('id', flat=True)
+        )
+        if getattr(user, 'department_id', None):
+            dept_ids.add(user.department_id)
+    elif user.role == 'dean':
+        fac_ids = FacultyUnit.objects.filter(dean=user).values_list('id', flat=True)
+        dept_ids.update(
+            Department.objects.filter(faculty_id__in=fac_ids).values_list('id', flat=True)
+        )
+    return dept_ids
+
+
+def _can_manage(user) -> bool:
+    return user.role in ('admin', 'staff', 'hod', 'dean')
+
+
+def _in_scope(dept_ids, dept_id) -> bool:
+    return dept_ids is None or dept_id in dept_ids
+
+
+class CourseInput(Schema):
+    code: str
+    title: str
+    description: str = ''
+    credit_units: int = 3
+    lecture_hours: int = 0
+    lab_hours: int = 0
+    tutorial_hours: int = 0
+    capacity: int = 0
+    course_type: str = 'core'
+    is_gst: bool = False
+    level: int = 100
+    semester: str = 'first'
+    department_id: int
+    pass_mark: Optional[float] = None
+    program_ids: List[int] = []
+    prerequisite_ids: List[int] = []
+
+
+class CourseUpdateInput(Schema):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    credit_units: Optional[int] = None
+    lecture_hours: Optional[int] = None
+    lab_hours: Optional[int] = None
+    tutorial_hours: Optional[int] = None
+    capacity: Optional[int] = None
+    course_type: Optional[str] = None
+    is_gst: Optional[bool] = None
+    level: Optional[int] = None
+    semester: Optional[str] = None
+    department_id: Optional[int] = None
+    pass_mark: Optional[float] = None
+    program_ids: Optional[List[int]] = None
+    prerequisite_ids: Optional[List[int]] = None
+    is_active: Optional[bool] = None
+
+
+class ProgramUpdateInput(Schema):
+    curriculum_framework: Optional[str] = None
+    min_credit_units: Optional[int] = None
+    max_credit_units: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class CurriculumYearInput(Schema):
+    year_label: str
+    year_number: int
+    description: str = ''
+
+
+class CurriculumYearUpdateInput(Schema):
+    year_label: Optional[str] = None
+    year_number: Optional[int] = None
+    description: Optional[str] = None
+
+
+class CurriculumCourseInput(Schema):
+    name: str
+    course_id: Optional[int] = None
+    display_order: int = 0
+    is_core: bool = True
+
+
+class CurriculumCourseUpdateInput(Schema):
+    name: Optional[str] = None
+    course_id: Optional[int] = None
+    display_order: Optional[int] = None
+    is_core: Optional[bool] = None
+
+
+def _course_dict(c):
+    return {
+        'id': c.id, 'code': c.code, 'title': c.title, 'description': c.description,
+        'credit_units': c.credit_units, 'lecture_hours': c.lecture_hours,
+        'lab_hours': c.lab_hours, 'tutorial_hours': c.tutorial_hours,
+        'capacity': c.capacity, 'enrolled_count': c.enrolled_count,
+        'course_type': c.course_type, 'is_gst': c.is_gst, 'level': c.level,
+        'semester': c.semester, 'is_active': c.is_active,
+        'pass_mark': float(c.pass_mark) if c.pass_mark is not None else None,
+        'department_id': c.department_id,
+        'department_name': c.department.name if c.department else '',
+        'program_ids': list(c.programs.values_list('id', flat=True)),
+        'prerequisite_ids': list(c.prerequisites.values_list('id', flat=True)),
+    }
+
+
+def _program_dict(p):
+    return {
+        'id': p.id, 'title': p.title, 'slug': p.slug, 'degree': p.degree,
+        'level': p.level, 'category': p.category,
+        'curriculum_framework': p.curriculum_framework,
+        'min_credit_units': p.min_credit_units,
+        'max_credit_units': p.max_credit_units,
+        'department_id': p.department_id,
+        'department_name': p.department.name if p.department else '',
+        'is_active': p.is_active,
+    }
+
+
+@auth_router.get("/admin/courses", response=List[dict])
+def admin_list_courses(request, department_id: int = 0, level: int = 0,
+                       is_gst: Optional[bool] = None, search: str = '',
+                       include_inactive: bool = False):
+    """List courses for academic management (admin/hod/dean scoped)."""
+    if not _can_manage(request.user):
+        return []
+    scope = _academic_scope(request.user)
+    qs = Course.objects.select_related('department').prefetch_related('programs', 'prerequisites')
+    if not include_inactive:
+        qs = qs.filter(is_active=True)
+    if scope is not None:
+        qs = qs.filter(department_id__in=scope)
+    if department_id:
+        qs = qs.filter(department_id=department_id)
+    if level:
+        qs = qs.filter(level=level)
+    if is_gst is not None:
+        qs = qs.filter(is_gst=is_gst)
+    if search:
+        qs = qs.filter(Q(code__icontains=search) | Q(title__icontains=search))
+    return [_course_dict(c) for c in qs.order_by('code')]
+
+
+@auth_router.post("/admin/courses")
+def admin_create_course(request, data: CourseInput):
+    """Create a course (admin/hod/dean scoped to department)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, data.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    if Course.objects.filter(code=data.code).exists():
+        return {'error': f"Course code {data.code} already exists"}
+    if data.pass_mark is not None and not (0 <= data.pass_mark <= 100):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Pass mark must be between 0 and 100'}, status=400)
+    dept = get_object_or_404(Department, id=data.department_id)
+    c = Course.objects.create(
+        code=data.code, title=data.title, description=data.description,
+        credit_units=data.credit_units, lecture_hours=data.lecture_hours,
+        lab_hours=data.lab_hours, tutorial_hours=data.tutorial_hours,
+        capacity=data.capacity, course_type=data.course_type, is_gst=data.is_gst,
+        level=data.level, semester=data.semester, department=dept,
+        pass_mark=data.pass_mark,
+    )
+    if data.program_ids:
+        c.programs.set(Program.objects.filter(id__in=data.program_ids))
+    if data.prerequisite_ids:
+        c.prerequisites.set(Course.objects.filter(id__in=data.prerequisite_ids))
+    return _course_dict(c)
+
+
+@auth_router.put("/admin/courses/{course_id}")
+def admin_update_course(request, course_id: int, data: CourseUpdateInput):
+    """Update a course."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    c = get_object_or_404(Course, id=course_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, c.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    if data.department_id is not None and not _in_scope(scope, data.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+
+    for field in ('title', 'description', 'credit_units', 'lecture_hours',
+                  'lab_hours', 'tutorial_hours', 'capacity', 'course_type',
+                  'is_gst', 'level', 'semester', 'is_active'):
+        val = getattr(data, field)
+        if val is not None:
+            setattr(c, field, val)
+    if data.department_id is not None:
+        c.department = get_object_or_404(Department, id=data.department_id)
+    # pass_mark: explicit null clears the override (falls back to dept default)
+    fields_set = getattr(data, 'model_fields_set', None) or getattr(data, '__fields_set__', set())
+    if 'pass_mark' in fields_set:
+        if data.pass_mark is not None and not (0 <= data.pass_mark <= 100):
+            from django.http import JsonResponse
+            return JsonResponse({'error': 'Pass mark must be between 0 and 100'}, status=400)
+        c.pass_mark = data.pass_mark
+    c.save()
+    if data.program_ids is not None:
+        c.programs.set(Program.objects.filter(id__in=data.program_ids))
+    if data.prerequisite_ids is not None:
+        c.prerequisites.set(Course.objects.filter(id__in=data.prerequisite_ids))
+    return _course_dict(c)
+
+
+@auth_router.delete("/admin/courses/{course_id}")
+def admin_delete_course(request, course_id: int):
+    """Deactivate a course (soft delete)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    c = get_object_or_404(Course, id=course_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, c.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    c.is_active = False
+    c.save(update_fields=['is_active'])
+    return {'message': f'{c.code} deactivated'}
+
+
+@auth_router.get("/admin/programs", response=List[dict])
+def admin_list_programs(request, include_inactive: bool = False):
+    """List programs for academic management."""
+    if not _can_manage(request.user):
+        return []
+    scope = _academic_scope(request.user)
+    qs = Program.objects.select_related('department')
+    if not include_inactive:
+        qs = qs.filter(is_active=True)
+    if scope is not None:
+        qs = qs.filter(department_id__in=scope)
+    return [_program_dict(p) for p in qs.order_by('title')]
+
+
+@auth_router.put("/admin/programs/{program_id}")
+def admin_update_program(request, program_id: int, data: ProgramUpdateInput):
+    """Update program curriculum framework and credit load limits."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    p = get_object_or_404(Program, id=program_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, p.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    if data.curriculum_framework is not None:
+        if data.curriculum_framework not in ('bmas', 'ccmas'):
+            return {'error': 'curriculum_framework must be bmas or ccmas'}
+        p.curriculum_framework = data.curriculum_framework
+    if data.min_credit_units is not None:
+        p.min_credit_units = data.min_credit_units
+    if data.max_credit_units is not None:
+        p.max_credit_units = data.max_credit_units
+    if data.is_active is not None:
+        p.is_active = data.is_active
+    p.save()
+    return _program_dict(p)
+
+
+@auth_router.get("/admin/programs/{program_id}/curriculum", response=List[dict])
+def admin_get_curriculum(request, program_id: int):
+    """Get a program's curriculum structure (years + courses)."""
+    if not _can_manage(request.user):
+        return []
+    p = get_object_or_404(Program, id=program_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, p.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    years = ProgramCurriculumYear.objects.filter(program=p).prefetch_related(
+        'courses__course'
+    ).order_by('year_number')
+    return [{
+        'id': y.id,
+        'year_label': y.year_label,
+        'year_number': y.year_number,
+        'description': y.description,
+        'courses': [{
+            'id': cc.id,
+            'name': cc.name,
+            'course_id': cc.course_id,
+            'course_code': cc.course.code if cc.course else '',
+            'course_title': cc.course.title if cc.course else '',
+            'credit_units': cc.course.credit_units if cc.course else 0,
+            'display_order': cc.display_order,
+            'is_core': cc.is_core,
+        } for cc in y.courses.all()],
+    } for y in years]
+
+
+@auth_router.post("/admin/programs/{program_id}/curriculum/years")
+def admin_create_curriculum_year(request, program_id: int, data: CurriculumYearInput):
+    """Add a curriculum year to a program."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    p = get_object_or_404(Program, id=program_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, p.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    y = ProgramCurriculumYear.objects.create(
+        program=p, year_label=data.year_label,
+        year_number=data.year_number, description=data.description,
+    )
+    return {'id': y.id, 'year_label': y.year_label, 'year_number': y.year_number}
+
+
+@auth_router.put("/admin/curriculum-years/{year_id}")
+def admin_update_curriculum_year(request, year_id: int, data: CurriculumYearUpdateInput):
+    """Update a curriculum year."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    y = get_object_or_404(ProgramCurriculumYear, id=year_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, y.program.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    for field in ('year_label', 'year_number', 'description'):
+        val = getattr(data, field)
+        if val is not None:
+            setattr(y, field, val)
+    y.save()
+    return {'id': y.id, 'year_label': y.year_label, 'year_number': y.year_number}
+
+
+@auth_router.delete("/admin/curriculum-years/{year_id}")
+def admin_delete_curriculum_year(request, year_id: int):
+    """Delete a curriculum year (cascades to its courses)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    y = get_object_or_404(ProgramCurriculumYear, id=year_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, y.program.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    y.delete()
+    return {'message': 'Curriculum year deleted'}
+
+
+@auth_router.post("/admin/curriculum-years/{year_id}/courses")
+def admin_add_curriculum_course(request, year_id: int, data: CurriculumCourseInput):
+    """Add a course to a curriculum year."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    y = get_object_or_404(ProgramCurriculumYear, id=year_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, y.program.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    course = None
+    if data.course_id:
+        course = get_object_or_404(Course, id=data.course_id)
+    cc = ProgramCurriculumCourse.objects.create(
+        curriculum_year=y, course=course, name=data.name,
+        display_order=data.display_order, is_core=data.is_core,
+    )
+    return {
+        'id': cc.id, 'name': cc.name, 'course_id': cc.course_id,
+        'display_order': cc.display_order, 'is_core': cc.is_core,
+    }
+
+
+@auth_router.put("/admin/curriculum-courses/{cc_id}")
+def admin_update_curriculum_course(request, cc_id: int, data: CurriculumCourseUpdateInput):
+    """Update a curriculum course entry (e.g., toggle is_core)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    cc = get_object_or_404(ProgramCurriculumCourse, id=cc_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, cc.curriculum_year.program.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    if data.name is not None:
+        cc.name = data.name
+    if data.course_id is not None:
+        cc.course = get_object_or_404(Course, id=data.course_id)
+    if data.display_order is not None:
+        cc.display_order = data.display_order
+    if data.is_core is not None:
+        cc.is_core = data.is_core
+    cc.save()
+    return {
+        'id': cc.id, 'name': cc.name, 'course_id': cc.course_id,
+        'display_order': cc.display_order, 'is_core': cc.is_core,
+    }
+
+
+@auth_router.delete("/admin/curriculum-courses/{cc_id}")
+def admin_delete_curriculum_course(request, cc_id: int):
+    """Remove a course from a curriculum year."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    cc = get_object_or_404(ProgramCurriculumCourse, id=cc_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, cc.curriculum_year.program.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    cc.delete()
+    return {'message': 'Curriculum course removed'}
+
+
+@auth_router.get("/admin/curriculum-check/{program_id}", response=dict)
+def admin_curriculum_check(request, program_id: int):
+    """Check a program's curriculum against its NUC framework (70/30 split)."""
+    if not _can_manage(request.user):
+        return {}
+    p = get_object_or_404(Program, id=program_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, p.department_id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    from portals.services import check_curriculum_split
+    return check_curriculum_split(p)
+
+
+# ── Departments (pass mark management) ────────────────────────
+
+class DepartmentPassMarkInput(Schema):
+    pass_mark: float
+    transfer_min_cgpa: Optional[float] = None
+
+
+def _department_dict(d):
+    return {
+        'id': d.id,
+        'name': d.name,
+        'slug': d.slug,
+        'code': d.code,
+        'faculty_id': d.faculty_id,
+        'faculty_name': d.faculty.name if d.faculty else '',
+        'college_id': d.college_id,
+        'hod_id': d.hod_id,
+        'hod_name': d.hod.full_name if d.hod else (d.hod_display_name or ''),
+        'pass_mark': float(d.pass_mark),
+        'transfer_min_cgpa': float(d.transfer_min_cgpa) if d.transfer_min_cgpa else None,
+        'student_count': d.student_count,
+        'staff_count': d.staff_count,
+    }
+
+
+@auth_router.get("/admin/departments", response=List[dict])
+def admin_list_departments(request):
+    """List departments visible to the user (scoped for hod/dean)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    from academics.models import Department
+    scope = _academic_scope(request.user)
+    qs = Department.objects.select_related('faculty', 'college', 'hod').order_by('name')
+    if scope is not None:
+        qs = qs.filter(id__in=scope)
+    return [_department_dict(d) for d in qs]
+
+
+@auth_router.put("/admin/departments/{department_id}")
+def admin_update_department(request, department_id: int, data: DepartmentPassMarkInput):
+    """Update a department's pass mark and transfer CGPA (admin/hod/dean scoped)."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    from academics.models import Department
+    d = get_object_or_404(Department, id=department_id)
+    scope = _academic_scope(request.user)
+    if not _in_scope(scope, d.id):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Outside your department scope'}, status=403)
+    if not (0 <= data.pass_mark <= 100):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Pass mark must be between 0 and 100'}, status=400)
+    d.pass_mark = data.pass_mark
+    if data.transfer_min_cgpa is not None:
+        if not (0 <= data.transfer_min_cgpa <= 5.0):
+            from django.http import JsonResponse
+            return JsonResponse({'error': 'Transfer min CGPA must be between 0 and 5.0'}, status=400)
+        d.transfer_min_cgpa = data.transfer_min_cgpa
+    d.save(update_fields=['pass_mark', 'transfer_min_cgpa'])
+    return _department_dict(d)
+
+
+# ── Department Transfers ──────────────────────────────────────
+
+class TransferInitiateInput(Schema):
+    student_id: Optional[int] = None  # required for staff/hod/admin; ignored for students (self)
+    to_department_id: int
+    to_program_id: int
+    reason: str = ''
+    level_entered: int = 200
+    effective_session: str = ''
+    effective_semester: str = ''
+
+
+class TransferDecisionInput(Schema):
+    approve: bool
+    reason: str = ''
+
+
+class TransferMappingInput(Schema):
+    source_course_id: int
+    target_curriculum_course_id: int
+    credit_units_awarded: int = 0
+
+
+class TransferReviewInput(Schema):
+    mappings: List[TransferMappingInput] = []
+    notes: str = ''
+
+
+def _transfer_dict(t, detail=False):
+    d = {
+        'id': t.id,
+        'student_id': t.student_id,
+        'student_name': t.student.full_name,
+        'student_matric': getattr(getattr(t.student, 'student_profile', None), 'matric_number', '') or '',
+        'from_department_id': t.from_department_id,
+        'from_department': t.from_department.name,
+        'to_department_id': t.to_department_id,
+        'to_department': t.to_department.name,
+        'from_program_id': t.from_program_id,
+        'from_program': t.from_program.title,
+        'to_program_id': t.to_program_id,
+        'to_program': t.to_program.title,
+        'reason': t.reason,
+        'level_entered': t.level_entered,
+        'effective_session': t.effective_session,
+        'effective_semester': t.effective_semester,
+        'status': t.status,
+        'status_display': t.get_status_display(),
+        'rejection_reason': t.rejection_reason,
+        'notes': t.notes,
+        'created_at': t.created_at.isoformat() if t.created_at else None,
+        'initiated_by_name': t.initiated_by.full_name if t.initiated_by else '',
+        'source_hod_at': t.source_hod_at.isoformat() if t.source_hod_at else None,
+        'source_dean_at': t.source_dean_at.isoformat() if t.source_dean_at else None,
+        'target_hod_at': t.target_hod_at.isoformat() if t.target_hod_at else None,
+        'target_dean_at': t.target_dean_at.isoformat() if t.target_dean_at else None,
+    }
+    if detail:
+        d['mappings'] = [{
+            'id': m.id,
+            'source_course_id': m.source_course_id,
+            'source_course_code': m.source_course.code,
+            'source_course_title': m.source_course.title,
+            'target_curriculum_course_id': m.target_curriculum_course_id,
+            'target_name': m.target_curriculum_course.name,
+            'target_course_code': m.target_curriculum_course.course.code if m.target_curriculum_course.course else '',
+            'credit_units_awarded': m.credit_units_awarded,
+        } for m in t.mappings.select_related('source_course', 'target_curriculum_course__course')]
+        d['credit_awards'] = [{
+            'id': ca.id,
+            'source_course_code': ca.source_course.code,
+            'target_name': ca.target_curriculum_course.name,
+            'credit_units': ca.credit_units,
+            'grade': ca.grade,
+        } for ca in t.credit_awards.select_related('source_course', 'target_curriculum_course')]
+    return d
+
+
+def _transfer_for_user(request, transfer_id):
+    """Fetch a transfer the user is allowed to see, or None."""
+    from academics.models import DepartmentTransfer
+    t = get_object_or_404(DepartmentTransfer.objects.select_related(
+        'student', 'student__student_profile', 'from_department', 'to_department',
+        'from_program', 'to_program',
+    ), id=transfer_id)
+    u = request.user
+    if u.role in ('admin', 'staff'):
+        return t
+    if u.role == 'student' and t.student_id == u.id:
+        return t
+    scope = _academic_scope(u)
+    if scope is not None and (t.from_department_id in scope or t.to_department_id in scope):
+        return t
+    return None
+
+
+@auth_router.get("/admin/students", response=List[dict])
+def admin_list_students(request, department_id: int = 0, search: str = ''):
+    """List students (scoped for hod/dean) — for pickers like transfer initiation."""
+    if not _can_manage(request.user):
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    qs = User.objects.filter(role='student').select_related('student_profile', 'department', 'program', 'program__department')
+    scope = _academic_scope(request.user)
+    if scope is not None:
+        qs = qs.filter(Q(department_id__in=scope) | Q(program__department_id__in=scope))
+    if department_id:
+        qs = qs.filter(department_id=department_id)
+    if search:
+        qs = qs.filter(
+            Q(first_name__icontains=search) | Q(last_name__icontains=search) |
+            Q(email__icontains=search) |
+            Q(student_profile__matric_number__icontains=search)
+        )
+    from portals.services import TransferService as _TS
+    return [{
+        'id': s.id,
+        'name': s.full_name,
+        'email': s.email,
+        'matric_number': getattr(getattr(s, 'student_profile', None), 'matric_number', '') or '',
+        'department_id': (_TS.student_department(s).id if _TS.student_department(s) else None),
+        'department': (_TS.student_department(s).name if _TS.student_department(s) else ''),
+        'program_id': s.program_id,
+        'program': s.program.title if s.program else '',
+        'level': getattr(getattr(s, 'student_profile', None), 'current_level', 100),
+    } for s in qs.order_by('first_name', 'last_name')[:200]]
+
+
+@auth_router.post("/transfers")
+def transfer_initiate(request, data: TransferInitiateInput):
+    """Student initiates their own transfer; staff/hod/admin may initiate for a student."""
+    u = request.user
+    from academics.models import DepartmentTransfer
+    from portals.services import TransferService, TransferError
+    if u.role == 'student':
+        student = u
+    elif u.role in ('admin', 'staff', 'hod'):
+        if not data.student_id:
+            from django.http import JsonResponse
+            return JsonResponse({'error': 'student_id is required'}, status=400)
+        student = get_object_or_404(User, id=data.student_id, role='student')
+        # HOD may only initiate for students in their own department(s)
+        if u.role == 'hod':
+            scope = _academic_scope(u)
+            sdept = TransferService.student_department(student)
+            if scope is not None and (sdept is None or sdept.id not in scope):
+                from django.http import JsonResponse
+                return JsonResponse({'error': 'Student is outside your department scope'}, status=403)
+    else:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Unauthorized'}, status=403)
+    to_dept = get_object_or_404(Department, id=data.to_department_id)
+    to_prog = get_object_or_404(Program, id=data.to_program_id)
+    try:
+        t = TransferService.initiate(
+            student=student, to_department=to_dept, to_program=to_prog,
+            reason=data.reason, level_entered=data.level_entered,
+            effective_session=data.effective_session,
+            effective_semester=data.effective_semester, user=u,
+        )
+    except TransferError as e:
+        from django.http import JsonResponse
+        return JsonResponse({'error': str(e)}, status=400)
+    return _transfer_dict(t)
+
+
+@auth_router.get("/transfers", response=List[dict])
+def transfer_list(request, status: str = ''):
+    """List transfers visible to the user (scoped)."""
+    from academics.models import DepartmentTransfer
+    u = request.user
+    qs = DepartmentTransfer.objects.select_related(
+        'student', 'from_department', 'to_department', 'from_program', 'to_program',
+    ).order_by('-created_at')
+    if u.role == 'student':
+        qs = qs.filter(student=u)
+    elif u.role in ('hod', 'dean'):
+        scope = _academic_scope(u)
+        if scope is not None:
+            qs = qs.filter(Q(from_department_id__in=scope) | Q(to_department_id__in=scope))
+    if status:
+        qs = qs.filter(status=status)
+    return [_transfer_dict(t) for t in qs[:200]]
+
+
+@auth_router.get("/transfers/suggestions", response=dict)
+def transfer_suggestions(request):
+    """CGPA-based suggested departments/programs the student could transfer into."""
+    u = request.user
+    if u.role != 'student':
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only students can view transfer suggestions'}, status=403)
+    from portals.services import TransferService
+    result = TransferService.suggest_programs(u)
+    # Add transfer window status
+    window_open, window_reason = TransferService._check_transfer_window(u)
+    result['transfer_window_open'] = window_open
+    result['transfer_window_reason'] = window_reason
+    return result
+
+
+@auth_router.get("/transfers/window-status", response=dict)
+def transfer_window_status(request):
+    """Check if the transfer window is currently open for the student."""
+    u = request.user
+    if u.role != 'student':
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only students can check transfer window'}, status=403)
+    from portals.services import TransferService
+    window_open, window_reason = TransferService._check_transfer_window(u)
+    return {
+        'transfer_window_open': window_open,
+        'transfer_window_reason': window_reason,
+    }
+
+
+@auth_router.get("/transfers/{transfer_id}", response=dict)
+def transfer_detail(request, transfer_id: int):
+    t = _transfer_for_user(request, transfer_id)
+    if t is None:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Not found or outside your scope'}, status=404)
+    return _transfer_dict(t, detail=True)
+
+
+@auth_router.get("/transfers/{transfer_id}/student-courses", response=List[dict])
+def transfer_student_courses(request, transfer_id: int):
+    """Passed courses in the source department — for the equivalence mapping UI."""
+    t = _transfer_for_user(request, transfer_id)
+    if t is None:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Not found or outside your scope'}, status=404)
+    from portals.services import TransferService
+    courses = TransferService._student_passed_courses(t.student, t.from_department)
+    return [{
+        'student_course_id': sc.id,
+        'course_id': sc.course_id,
+        'course_code': sc.course.code,
+        'course_title': sc.course.title,
+        'credit_units': sc.course.credit_units,
+        'grade': sc.grade,
+        'total_score': float(sc.total_score) if sc.total_score else None,
+        'session': sc.session,
+        'semester': sc.semester,
+    } for sc in courses]
+
+
+@auth_router.get("/transfers/{transfer_id}/target-curriculum", response=List[dict])
+def transfer_target_curriculum(request, transfer_id: int):
+    """Curriculum requirements of the target program — mapping targets."""
+    t = _transfer_for_user(request, transfer_id)
+    if t is None:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Not found or outside your scope'}, status=404)
+    from portals.services import TransferService
+    ccs = TransferService.target_curriculum_courses(t.to_program)
+    return [{
+        'id': cc.id,
+        'name': cc.name,
+        'year_label': cc.curriculum_year.year_label,
+        'year_number': cc.curriculum_year.year_number,
+        'display_order': cc.display_order,
+        'is_core': cc.is_core,
+        'course_id': cc.course_id,
+        'course_code': cc.course.code if cc.course else '',
+        'credit_units': cc.course.credit_units if cc.course else 0,
+    } for cc in ccs]
+
+
+@auth_router.post("/transfers/{transfer_id}/source-hod-decision")
+def transfer_source_hod_decision(request, transfer_id: int, data: TransferDecisionInput):
+    """HOD of the source department approves or rejects the student's request."""
+    from academics.models import DepartmentTransfer
+    from portals.services import TransferService, TransferError
+    t = get_object_or_404(DepartmentTransfer, id=transfer_id)
+    u = request.user
+    is_hod = TransferService.hod_for_department(t.from_department) == u or u.role in ('admin', 'staff')
+    if not is_hod:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only the source department HOD can decide'}, status=403)
+    try:
+        TransferService.source_hod_decision(t, u, data.approve, data.reason)
+    except TransferError as e:
+        from django.http import JsonResponse
+        return JsonResponse({'error': str(e)}, status=400)
+    return _transfer_dict(t)
+
+
+@auth_router.post("/transfers/{transfer_id}/source-dean-decision")
+def transfer_source_dean_decision(request, transfer_id: int, data: TransferDecisionInput):
+    """Dean of the source department approves or rejects."""
+    from academics.models import DepartmentTransfer
+    from portals.services import TransferService, TransferError
+    t = get_object_or_404(DepartmentTransfer, id=transfer_id)
+    u = request.user
+    is_dean = TransferService.dean_for_department(t.from_department) == u or u.role in ('admin', 'staff')
+    if not is_dean:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only the source department dean can decide'}, status=403)
+    try:
+        TransferService.source_dean_decision(t, u, data.approve, data.reason)
+    except TransferError as e:
+        from django.http import JsonResponse
+        return JsonResponse({'error': str(e)}, status=400)
+    return _transfer_dict(t)
+
+
+@auth_router.post("/transfers/{transfer_id}/target-review")
+def transfer_target_review(request, transfer_id: int, data: TransferReviewInput):
+    """HOD of the target department reviews and sets equivalences."""
+    from academics.models import DepartmentTransfer
+    from portals.services import TransferService, TransferError
+    t = get_object_or_404(DepartmentTransfer, id=transfer_id)
+    u = request.user
+    is_hod = TransferService.hod_for_department(t.to_department) == u or u.role in ('admin', 'staff')
+    if not is_hod:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only the target department HOD can review'}, status=403)
+    try:
+        TransferService.target_hod_review(
+            t, u,
+            mappings=[m.dict() for m in data.mappings],
+            notes=data.notes,
+        )
+    except TransferError as e:
+        from django.http import JsonResponse
+        return JsonResponse({'error': str(e)}, status=400)
+    return _transfer_dict(t)
+
+
+@auth_router.post("/transfers/{transfer_id}/target-dean-decision")
+def transfer_target_dean_decision(request, transfer_id: int, data: TransferDecisionInput):
+    """Dean of the target department gives final approval."""
+    from academics.models import DepartmentTransfer
+    from portals.services import TransferService, TransferError
+    t = get_object_or_404(DepartmentTransfer, id=transfer_id)
+    u = request.user
+    is_dean = TransferService.dean_for_department(t.to_department) == u or u.role in ('admin', 'staff')
+    if not is_dean:
+        from django.http import JsonResponse
+        return JsonResponse({'error': 'Only the target department dean can decide'}, status=403)
+    try:
+        TransferService.target_dean_decision(t, u, data.approve, data.reason)
+    except TransferError as e:
+        from django.http import JsonResponse
+        return JsonResponse({'error': str(e)}, status=400)
+    return _transfer_dict(t)
 
 
 # Add auth router to api

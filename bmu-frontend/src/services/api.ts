@@ -1593,6 +1593,7 @@ export interface AvailableCourse {
   credit_units: number;
   level: number;
   course_type: string;
+  is_gst: boolean;
   semester: string;
   capacity: number;
   enrolled_count: number;
@@ -1609,6 +1610,7 @@ export interface RegistrationCourseItem {
   course_title: string;
   credit_units: number;
   is_compulsory: boolean;
+  is_gst: boolean;
   approval_status: string;
   rejection_reason: string;
 }
@@ -1622,6 +1624,9 @@ export interface CurrentRegistration {
   total_credit_units: number;
   remarks: string;
   courses: RegistrationCourseItem[];
+  max_credit_units: number;
+  min_credit_units: number;
+  curriculum_framework: string;
 }
 
 // ============================================================================
@@ -1819,6 +1824,349 @@ export const registrationApi = {
   },
 };
 
+// ============================================================================
+// Academic Management API (admin / HOD / dean)
+// ============================================================================
+
+export interface ManagedCourse {
+  id: number;
+  code: string;
+  title: string;
+  description: string;
+  credit_units: number;
+  lecture_hours: number;
+  lab_hours: number;
+  tutorial_hours: number;
+  capacity: number;
+  enrolled_count: number;
+  course_type: string;
+  is_gst: boolean;
+  level: number;
+  semester: string;
+  is_active: boolean;
+  pass_mark: number | null;
+  department_id: number | null;
+  department_name: string;
+  program_ids: number[];
+  prerequisite_ids: number[];
+}
+
+export interface ManagedProgram {
+  id: number;
+  title: string;
+  slug: string;
+  degree: string;
+  level: string;
+  category: string;
+  curriculum_framework: 'bmas' | 'ccmas';
+  min_credit_units: number;
+  max_credit_units: number;
+  department_id: number | null;
+  department_name: string;
+  is_active: boolean;
+}
+
+export interface CurriculumCourseEntry {
+  id: number;
+  name: string;
+  course_id: number | null;
+  course_code: string;
+  course_title: string;
+  credit_units: number;
+  display_order: number;
+  is_core: boolean;
+}
+
+export interface CurriculumYearEntry {
+  id: number;
+  year_label: string;
+  year_number: number;
+  description: string;
+  courses: CurriculumCourseEntry[];
+}
+
+export interface ManagedDepartment {
+  id: number;
+  name: string;
+  slug: string;
+  code: string;
+  faculty_id: number | null;
+  faculty_name: string;
+  college_id: number | null;
+  hod_id: number | null;
+  hod_name: string;
+  pass_mark: number;
+  student_count: number;
+  staff_count: number;
+}
+
+export interface CurriculumCheck {
+  framework: string;
+  core_units: number;
+  elective_units: number;
+  total_units: number;
+  core_pct: number;
+  elective_pct: number;
+  warnings: string[];
+}
+
+export interface CourseInputPayload {
+  code: string;
+  title: string;
+  description?: string;
+  credit_units?: number;
+  lecture_hours?: number;
+  lab_hours?: number;
+  tutorial_hours?: number;
+  capacity?: number;
+  course_type?: string;
+  is_gst?: boolean;
+  level?: number;
+  semester?: string;
+  department_id: number;
+  pass_mark?: number | null;
+  program_ids?: number[];
+  prerequisite_ids?: number[];
+}
+
+// ── Department Transfers ─────────────────────────────────────
+
+export interface DepartmentTransfer {
+  id: number;
+  student_id: number;
+  student_name: string;
+  student_matric: string;
+  from_department_id: number;
+  from_department: string;
+  to_department_id: number;
+  to_department: string;
+  from_program_id: number;
+  from_program: string;
+  to_program_id: number;
+  to_program: string;
+  reason: string;
+  level_entered: number;
+  effective_session: string;
+  effective_semester: string;
+  status: string;
+  status_display: string;
+  rejection_reason: string;
+  notes: string;
+  created_at: string | null;
+  initiated_by_name: string;
+  source_hod_at: string | null;
+  source_dean_at: string | null;
+  target_hod_at: string | null;
+  target_dean_at: string | null;
+  mappings?: TransferMapping[];
+  credit_awards?: CreditAward[];
+}
+
+export interface TransferSuggestion {
+  program_id: number;
+  program_title: string;
+  program_level: string;
+  department_id: number;
+  department_name: string;
+  min_cgpa: number | null;
+  eligible: boolean;
+}
+
+export interface TransferSuggestions {
+  cgpa: number;
+  current_department_id: number | null;
+  current_program_id: number | null;
+  suggestions: TransferSuggestion[];
+  transfer_window_open?: boolean;
+  transfer_window_reason?: string | null;
+}
+
+export interface TransferMapping {
+  id: number;
+  source_course_id: number;
+  source_course_code: string;
+  source_course_title: string;
+  target_curriculum_course_id: number;
+  target_name: string;
+  target_course_code: string;
+  credit_units_awarded: number;
+}
+
+export interface CreditAward {
+  id: number;
+  source_course_code: string;
+  target_name: string;
+  credit_units: number;
+  grade: string;
+}
+
+export interface TransferStudentCourse {
+  student_course_id: number;
+  course_id: number;
+  course_code: string;
+  course_title: string;
+  credit_units: number;
+  grade: string;
+  total_score: number | null;
+  session: string;
+  semester: string;
+}
+
+export interface TransferCurriculumCourse {
+  id: number;
+  name: string;
+  year_label: string;
+  year_number: number;
+  display_order: number;
+  is_core: boolean;
+  course_id: number | null;
+  course_code: string;
+  credit_units: number;
+}
+
+export interface PickerStudent {
+  id: number;
+  name: string;
+  email: string;
+  matric_number: string;
+  department_id: number | null;
+  department: string;
+  program_id: number | null;
+  program: string;
+  level: number;
+}
+
+export const studentApi = {
+  list: async (params?: { department_id?: number; search?: string }): Promise<PickerStudent[]> => {
+    const res = await apiClient.get('/auth/admin/students', { params });
+    return res.data;
+  },
+};
+
+export const transferApi = {
+  list: async (status?: string): Promise<DepartmentTransfer[]> => {
+    const res = await apiClient.get('/auth/transfers', { params: status ? { status } : {} });
+    return res.data;
+  },
+  get: async (id: number): Promise<DepartmentTransfer> => {
+    const res = await apiClient.get(`/auth/transfers/${id}`);
+    return res.data;
+  },
+  initiate: async (data: {
+    student_id?: number; to_department_id: number; to_program_id: number;
+    reason?: string; level_entered?: number; effective_session?: string; effective_semester?: string;
+  }): Promise<DepartmentTransfer> => {
+    const res = await apiClient.post('/auth/transfers', data);
+    return res.data;
+  },
+  suggestions: async (): Promise<TransferSuggestions> => {
+    const res = await apiClient.get('/auth/transfers/suggestions');
+    return res.data;
+  },
+  windowStatus: async (): Promise<{ transfer_window_open: boolean; transfer_window_reason: string | null }> => {
+    const res = await apiClient.get('/auth/transfers/window-status');
+    return res.data;
+  },
+  studentCourses: async (id: number): Promise<TransferStudentCourse[]> => {
+    const res = await apiClient.get(`/auth/transfers/${id}/student-courses`);
+    return res.data;
+  },
+  targetCurriculum: async (id: number): Promise<TransferCurriculumCourse[]> => {
+    const res = await apiClient.get(`/auth/transfers/${id}/target-curriculum`);
+    return res.data;
+  },
+  sourceHodDecision: async (id: number, approve: boolean, reason = ''): Promise<DepartmentTransfer> => {
+    const res = await apiClient.post(`/auth/transfers/${id}/source-hod-decision`, { approve, reason });
+    return res.data;
+  },
+  sourceDeanDecision: async (id: number, approve: boolean, reason = ''): Promise<DepartmentTransfer> => {
+    const res = await apiClient.post(`/auth/transfers/${id}/source-dean-decision`, { approve, reason });
+    return res.data;
+  },
+  targetReview: async (id: number, mappings: { source_course_id: number; target_curriculum_course_id: number; credit_units_awarded?: number }[], notes = ''): Promise<DepartmentTransfer> => {
+    const res = await apiClient.post(`/auth/transfers/${id}/target-review`, { mappings, notes });
+    return res.data;
+  },
+  targetDeanDecision: async (id: number, approve: boolean, reason = ''): Promise<DepartmentTransfer> => {
+    const res = await apiClient.post(`/auth/transfers/${id}/target-dean-decision`, { approve, reason });
+    return res.data;
+  },
+};
+
+export const academicApi = {
+  // Courses
+  listCourses: async (params?: { department_id?: number; level?: number; is_gst?: boolean; search?: string; include_inactive?: boolean }): Promise<ManagedCourse[]> => {
+    const res = await apiClient.get('/auth/admin/courses', { params });
+    return res.data;
+  },
+  createCourse: async (data: CourseInputPayload): Promise<ManagedCourse> => {
+    const res = await apiClient.post('/auth/admin/courses', data);
+    return res.data;
+  },
+  updateCourse: async (id: number, data: Partial<CourseInputPayload> & { is_active?: boolean }): Promise<ManagedCourse> => {
+    const res = await apiClient.put(`/auth/admin/courses/${id}`, data);
+    return res.data;
+  },
+  deleteCourse: async (id: number): Promise<{ message: string }> => {
+    const res = await apiClient.delete(`/auth/admin/courses/${id}`);
+    return res.data;
+  },
+
+  // Programs
+  listPrograms: async (includeInactive = false): Promise<ManagedProgram[]> => {
+    const res = await apiClient.get('/auth/admin/programs', { params: { include_inactive: includeInactive } });
+    return res.data;
+  },
+  updateProgram: async (id: number, data: { curriculum_framework?: string; min_credit_units?: number; max_credit_units?: number; is_active?: boolean }): Promise<ManagedProgram> => {
+    const res = await apiClient.put(`/auth/admin/programs/${id}`, data);
+    return res.data;
+  },
+
+  // Curriculum
+  getCurriculum: async (programId: number): Promise<CurriculumYearEntry[]> => {
+    const res = await apiClient.get(`/auth/admin/programs/${programId}/curriculum`);
+    return res.data;
+  },
+  createCurriculumYear: async (programId: number, data: { year_label: string; year_number: number; description?: string }): Promise<{ id: number }> => {
+    const res = await apiClient.post(`/auth/admin/programs/${programId}/curriculum/years`, data);
+    return res.data;
+  },
+  updateCurriculumYear: async (yearId: number, data: { year_label?: string; year_number?: number; description?: string }): Promise<{ id: number }> => {
+    const res = await apiClient.put(`/auth/admin/curriculum-years/${yearId}`, data);
+    return res.data;
+  },
+  deleteCurriculumYear: async (yearId: number): Promise<{ message: string }> => {
+    const res = await apiClient.delete(`/auth/admin/curriculum-years/${yearId}`);
+    return res.data;
+  },
+  addCurriculumCourse: async (yearId: number, data: { name: string; course_id?: number | null; display_order?: number; is_core?: boolean }): Promise<CurriculumCourseEntry> => {
+    const res = await apiClient.post(`/auth/admin/curriculum-years/${yearId}/courses`, data);
+    return res.data;
+  },
+  updateCurriculumCourse: async (ccId: number, data: { name?: string; course_id?: number | null; display_order?: number; is_core?: boolean }): Promise<CurriculumCourseEntry> => {
+    const res = await apiClient.put(`/auth/admin/curriculum-courses/${ccId}`, data);
+    return res.data;
+  },
+  deleteCurriculumCourse: async (ccId: number): Promise<{ message: string }> => {
+    const res = await apiClient.delete(`/auth/admin/curriculum-courses/${ccId}`);
+    return res.data;
+  },
+  checkCurriculum: async (programId: number): Promise<CurriculumCheck> => {
+    const res = await apiClient.get(`/auth/admin/curriculum-check/${programId}`);
+    return res.data;
+  },
+
+  // Departments (pass mark)
+  listDepartments: async (): Promise<ManagedDepartment[]> => {
+    const res = await apiClient.get('/auth/admin/departments');
+    return res.data;
+  },
+  updateDepartmentPassMark: async (id: number, passMark: number): Promise<ManagedDepartment> => {
+    const res = await apiClient.put(`/auth/admin/departments/${id}`, { pass_mark: passMark });
+    return res.data;
+  },
+};
+
 export interface LoginResponse {
   access: string;
   refresh: string;
@@ -1908,6 +2256,7 @@ export interface CourseResult {
   course_code: string;
   course_title: string;
   credit_units: number;
+  ca_count?: number;
   assignment_score: number | null;
   exam_score: number | null;
   total_score: number | null;
@@ -1915,6 +2264,7 @@ export interface CourseResult {
   grade_point: number | null;
   result_status: string;
   attendance_percentage: number | null;
+  ca_scores?: CAScore[];
 }
 
 export interface SemesterResult {
@@ -1924,6 +2274,7 @@ export interface SemesterResult {
   gpa: number;
   cgpa: number;
   academic_status: string;
+  degree_classification?: string;
   is_published: boolean;
   courses: CourseResult[];
   carryover: CourseResult[];
@@ -1934,6 +2285,15 @@ export interface LecturerCourse {
   code: string;
   title: string;
   credit_units: number;
+  ca_count: number;
+}
+
+export interface CAScore {
+  ca_number: number;
+  score: number | null;
+  title: string;
+  max_score: number;
+  weight: number;
 }
 
 export interface GradeEntry {
@@ -1941,6 +2301,7 @@ export interface GradeEntry {
   assignment_score: number | null;
   exam_score: number | null;
   attendance_percentage: number | null;
+  ca_scores?: CAScore[];
 }
 
 export interface GradeUploadPayload {
@@ -1953,6 +2314,232 @@ export interface GradeUploadPayload {
 export const resultsApi = {
   getDetail: async (): Promise<SemesterResult[]> => {
     const res = await apiClient.get('/auth/student/results/detail');
+    return res.data;
+  },
+};
+
+export interface ResultSummary {
+  department?: string;
+  faculty?: string;
+  session: string;
+  semester: string;
+  total_students: number;
+  average_gpa: number;
+  average_cgpa: number;
+  classification_distribution: Array<{ degree_classification: string; count: number }>;
+  academic_status_distribution: Array<{ academic_status: string; count: number }>;
+  department_breakdown?: Array<{ department: string; student_count: number; avg_cgpa: number }>;
+  top_performers: Array<{
+    student_id: number;
+    student_name: string;
+    matric_number: string;
+    department?: string;
+    gpa: number;
+    cgpa: number;
+    degree_classification: string;
+  }>;
+  at_risk_students: Array<{
+    student_id: number;
+    student_name: string;
+    matric_number: string;
+    department?: string;
+    gpa: number;
+    cgpa: number;
+    degree_classification: string;
+    academic_status: string;
+  }>;
+}
+
+export interface ResultArchiveItem {
+  id: number;
+  student_id: number;
+  student_name: string;
+  matric_number: string;
+  department: string;
+  program: string;
+  session: string;
+  semester: string;
+  level: number;
+  gpa: number;
+  cgpa: number;
+  academic_status: string;
+  degree_classification: string;
+  courses_taken: number;
+  total_units: number;
+  is_published: boolean;
+}
+
+export interface ResultPrintData {
+  student: {
+    id: number;
+    name: string;
+    matric_number: string;
+    email: string;
+    phone: string;
+    department: string;
+    program: string;
+    level: number;
+  };
+  result: {
+    session: string;
+    semester: string;
+    level: number;
+    gpa: number;
+    cgpa: number;
+    academic_status: string;
+    degree_classification: string;
+    courses_taken: number;
+    total_units: number;
+    is_published: boolean;
+  };
+  courses: Array<{
+    id: number;
+    course_code: string;
+    course_title: string;
+    credit_units: number;
+    department: string;
+    assignment_score: number | null;
+    exam_score: number | null;
+    total_score: number | null;
+    grade: string;
+    grade_point: number | null;
+    passed: boolean | null;
+    pass_mark: number;
+  }>;
+  carryover: Array<{
+    course_id: number;
+    course_code: string;
+    course_title: string;
+    credit_units: number;
+    grade: string;
+    session: string;
+    semester: string;
+  }>;
+  summary: {
+    total_courses: number;
+    passed_courses: number;
+    failed_courses: number;
+    total_credit_units: number;
+    carryover_units: number;
+  };
+}
+
+export interface TranscriptCourse {
+  id: number;
+  course_code: string;
+  course_title: string;
+  credit_units: number;
+  assignment_score: number | null;
+  exam_score: number | null;
+  total_score: number | null;
+  grade: string;
+  grade_point: number | null;
+  passed: boolean | null;
+}
+
+export interface TranscriptSemester {
+  session: string;
+  semester: string;
+  level: number;
+  gpa: number;
+  cgpa: number;
+  academic_status: string;
+  degree_classification: string;
+  courses: TranscriptCourse[];
+}
+
+export interface TranscriptData {
+  student: {
+    id: number;
+    name: string;
+    matric_number: string;
+    email: string;
+    program: string;
+    department: string;
+  };
+  semesters: TranscriptSemester[];
+  cgpa: number;
+  total_semesters: number;
+}
+
+export interface StudentResultSummary {
+  id: number;
+  student_id: number;
+  student_name: string;
+  matric_number: string;
+  program: string;
+  department: string;
+  session: string;
+  semester: string;
+  level: number;
+  gpa: number;
+  cgpa: number;
+  academic_status: string;
+  degree_classification: string;
+  courses_taken: number;
+  total_units: number;
+  courses?: Array<{
+    course_code: string;
+    course_title: string;
+    credit_units: number;
+    ca_score: number;
+    exam_score: number;
+    total_score: number;
+    grade: string;
+    grade_point: number;
+  }>;
+}
+
+export const resultApi = {
+  getHodSummary: async (session: string, semester: string): Promise<ResultSummary> => {
+    const res = await apiClient.get('/auth/hod/results/summary', { params: { session, semester } });
+    return res.data;
+  },
+  getDeanSummary: async (session: string, semester: string): Promise<ResultSummary> => {
+    const res = await apiClient.get('/auth/dean/results/summary', { params: { session, semester } });
+    return res.data;
+  },
+  getArchive: async (params?: {
+    session?: string;
+    semester?: string;
+    department_id?: number;
+    level?: number;
+    classification?: string;
+    search?: string;
+  }): Promise<ResultArchiveItem[]> => {
+    const res = await apiClient.get('/auth/results/archive', { params });
+    return res.data;
+  },
+  getPrintData: async (resultId: number): Promise<ResultPrintData> => {
+    const res = await apiClient.get(`/auth/results/print/${resultId}`);
+    return res.data;
+  },
+  getStudentTranscript: async (): Promise<TranscriptData> => {
+    const res = await apiClient.get('/auth/student/transcript/data');
+    return res.data;
+  },
+  getHodStudentsResults: async (params?: {
+    session?: string;
+    semester?: string;
+    level?: number;
+  }): Promise<StudentResultSummary[]> => {
+    const res = await apiClient.get('/auth/hod/students/results', { params });
+    return res.data;
+  },
+  getDeanStudentsResults: async (params?: {
+    session?: string;
+    semester?: string;
+    level?: number;
+  }): Promise<StudentResultSummary[]> => {
+    const res = await apiClient.get('/auth/dean/students/results', { params });
+    return res.data;
+  },
+  getHodStudentTranscript: async (studentId: number): Promise<TranscriptData> => {
+    const res = await apiClient.get(`/auth/hod/student/transcript/${studentId}`);
+    return res.data;
+  },
+  getDeanStudentTranscript: async (studentId: number): Promise<TranscriptData> => {
+    const res = await apiClient.get(`/auth/dean/student/transcript/${studentId}`);
     return res.data;
   },
 };

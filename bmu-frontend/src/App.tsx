@@ -145,14 +145,25 @@ const StudentProfile = lazyNamed('StudentProfile', () => import('./pages/Portals
 const StudentClearance = lazyNamed('StudentClearance', () => import('./pages/Portals/StudentClearance'));
 const StudentHostel = lazyNamed('StudentHostel', () => import('./pages/Portals/StudentHostel'));
 const DefaulterReport = lazyNamed('DefaulterReport', () => import('./pages/Portals/DefaulterReport'));
+const HostelManagement = lazyNamed('HostelManagement', () => import('./pages/Portals/HostelManagement'));
 const HODDashboard = lazyNamed('HODDashboard', () => import('./pages/Portals/HODDashboard'));
 const DeanDashboard = lazyNamed('DeanDashboard', () => import('./pages/Portals/DeanDashboard'));
 const VCDashboard = lazyNamed('VCDashboard', () => import('./pages/Portals/VCDashboard'));
 const RegistrarDashboard = lazyNamed('RegistrarDashboard', () => import('./pages/Portals/RegistrarDashboard'));
+const AcademicManagement = lazyNamed('AcademicManagement', () => import('./pages/Portals/AcademicManagement'));
+const Transfers = lazyNamed('Transfers', () => import('./pages/Portals/Transfers'));
 const UniversalLogin = lazyNamed('UniversalLogin', () => import('./pages/Portals/UniversalLogin'));
 const PasswordResetPage = lazyNamed('PasswordResetPage', () => import('./components/auth/PasswordResetPage'));
 const VerifyEmail = lazyNamed('VerifyEmail', () => import('./components/auth/VerifyEmail'));
 const BursaryDashboard = lazyNamed('BursaryDashboard', () => import('./pages/Portals/BursaryDashboard'));
+const ResultSummaryPage = lazyNamed('ResultSummaryPage', () => import('./pages/Portals/ResultSummary'));
+const ResultArchive = lazyNamed('ResultArchive', () => import('./pages/Portals/ResultArchive'));
+const TranscriptView = lazyNamed('TranscriptView', () => import('./pages/Portals/TranscriptView'));
+const StudentTranscript = lazyNamed('StudentTranscript', () => import('./pages/Portals/TranscriptView'));
+const HodTranscript = lazyNamed('HodTranscript', () => import('./pages/Portals/TranscriptView'));
+const DeanTranscript = lazyNamed('DeanTranscript', () => import('./pages/Portals/TranscriptView'));
+const DepartmentResults = lazyNamed('DepartmentResults', () => import('./pages/Portals/DepartmentResults'));
+const FacultyResults = lazyNamed('FacultyResults', () => import('./pages/Portals/FacultyResults'));
 
 const queryClient = new QueryClient();
 
@@ -292,22 +303,39 @@ function App() {
                     {/* HOD routes */}
                     <Route path="portals/hod" element={<ProtectedRoute allowedRoles={['hod','faculty','staff','admin']}><HODLayout /></ProtectedRoute>}>
                       <Route index element={<HODDashboard />} />
+                      <Route path="academic-management" element={<AcademicManagement />} />
+                      <Route path="transfers" element={<Transfers />} />
                       <Route path="approve-results" element={<HODApproval />} />
+                      <Route path="results-summary" element={<ResultSummaryPage />} />
+                      <Route path="results-archive" element={<ResultArchive />} />
+                      <Route path="department-results" element={<DepartmentResults />} />
+                      <Route path="student-transcript/:studentId" element={<HodTranscript />} />
                     </Route>
 
                     {/* Dean routes */}
                     <Route path="portals/dean" element={<ProtectedRoute allowedRoles={['dean','faculty','staff','admin']}><DeanLayout /></ProtectedRoute>}>
+                      <Route path="academic-management" element={<AcademicManagement />} />
+                      <Route path="transfers" element={<Transfers />} />
                       <Route index element={<DeanDashboard />} />
                       <Route path="approve-results" element={<DeanApproval />} />
+                      <Route path="results-summary" element={<ResultSummaryPage />} />
+                      <Route path="results-archive" element={<ResultArchive />} />
+                      <Route path="faculty-results" element={<FacultyResults />} />
+                      <Route path="student-transcript/:studentId" element={<DeanTranscript />} />
                     </Route>
 
                     {/* Admin routes */}
                     <Route path="portals/admin" element={<ProtectedRoute allowedRoles={['admin','staff']}><AdminLayout /></ProtectedRoute>}>
                       <Route index element={<AdminDashboard />} />
+                      <Route path="academic-management" element={<AcademicManagement />} />
+                      <Route path="transfers" element={<Transfers />} />
                       <Route path="analytics" element={<AnalyticsDashboard />} />
                       <Route path="batch-publish" element={<BatchPublish />} />
+                      <Route path="hostels" element={<HostelManagement />} />
                       <Route path="defaulter-report" element={<DefaulterReport />} />
                       <Route path="chat" element={<AgentChat />} />
+                      <Route path="results-summary" element={<ResultSummaryPage />} />
+                      <Route path="results-archive" element={<ResultArchive />} />
                     </Route>
 
                     {/* Student routes - own layout, no public header/footer */}
@@ -319,12 +347,14 @@ function App() {
                       <Route index element={<StudentPortal />} />
                       <Route path="course-registration" element={<CourseRegistration />} />
                       <Route path="results" element={<ResultViewer />} />
+                      <Route path="transcript" element={<StudentTranscript />} />
                       <Route path="progression" element={<StudentProgression />} />
                       <Route path="attendance" element={<QRAttendanceScanner />} />
                       <Route path="fees" element={<FeePayment />} />
                       <Route path="profile" element={<StudentProfile />} />
                       <Route path="clearance" element={<StudentClearance />} />
                       <Route path="hostel" element={<StudentHostel />} />
+                      <Route path="transfers" element={<Transfers />} />
                     </Route>
 
                     <Route path="*" element={<NotFound />} />

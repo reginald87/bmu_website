@@ -3,12 +3,13 @@ import { Outlet, Link, useLocation } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import {
   GraduationCap, Bell, User, LogOut, Menu, X,
-  BarChart3, TrendingUp, Send, AlertTriangle, MessageCircle
+  BarChart3, TrendingUp, Send, AlertTriangle, MessageCircle, BookOpen
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 
 const navItems = [
   { label: 'Dashboard', icon: BarChart3, link: '/portals/admin' },
+  { label: 'Academic Management', icon: BookOpen, link: '/portals/admin/academic-management' },
   { label: 'Analytics', icon: TrendingUp, link: '/portals/admin/analytics' },
   { label: 'Agent Chat', icon: MessageCircle, link: '/portals/admin/chat' },
   { label: 'Batch Publish', icon: Send, link: '/portals/admin/batch-publish' },

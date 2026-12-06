@@ -1,0 +1,364 @@
+import { useState, useEffect } from 'react';
+import { Helmet } from 'react-helmet-async';
+import { motion } from 'framer-motion';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  Printer, Download, Award, GraduationCap,
+  ChevronDown, ChevronUp, Loader2
+} from 'lucide-react';
+import { useAuth } from '../../contexts/useAuth';
+import { resultApi, type TranscriptData } from '../../services/api';
+import { toast } from 'react-toastify';
+
+const CLASSIFICATION_LABELS: Record<string, string> = {
+  first_class: 'First Class',
+  second_class_upper: 'Second Class Upper',
+  second_class_lower: 'Second Class Lower',
+  third_class: 'Third Class',
+  pass: 'Pass',
+  clear_stand: 'Clear Stand',
+  probation: 'Probation',
+};
+
+const CLASSIFICATION_COLORS: Record<string, string> = {
+  first_class: 'bg-green-100 text-green-800',
+  second_class_upper: 'bg-blue-100 text-blue-800',
+  second_class_lower: 'bg-indigo-100 text-indigo-800',
+  third_class: 'bg-yellow-100 text-yellow-800',
+  pass: 'bg-orange-100 text-orange-800',
+  clear_stand: 'bg-gray-100 text-gray-800',
+  probation: 'bg-red-100 text-red-800',
+};
+
+const GRADE_COLORS: Record<string, string> = {
+  A: 'text-green-600 bg-green-50',
+  'B+': 'text-blue-600 bg-blue-50',
+  B: 'text-indigo-600 bg-indigo-50',
+  'C+': 'text-yellow-600 bg-yellow-50',
+  C: 'text-orange-600 bg-orange-50',
+  D: 'text-red-500 bg-red-50',
+  E: 'text-red-600 bg-red-50',
+  F: 'text-red-700 bg-red-100',
+};
+
+interface TranscriptViewProps {
+  studentId?: number;
+  role?: 'student' | 'hod' | 'dean';
+}
+
+export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewProps) => {
+  const { isAuthenticated } = useAuth();
+  const navigate = useNavigate();
+  const params = useParams();
+  const actualStudentId = studentId || (params.studentId ? parseInt(params.studentId) : undefined);
+  const [transcript, setTranscript] = useState<TranscriptData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [expandedSemester, setExpandedSemester] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      navigate('/portals/student', { replace: true });
+      return;
+    }
+
+    const loadTranscript = async () => {
+      try {
+        let data: TranscriptData;
+        if (role === 'student') {
+          data = await resultApi.getStudentTranscript();
+        } else if (role === 'hod' && actualStudentId) {
+          data = await resultApi.getHodStudentTranscript(actualStudentId);
+        } else if (role === 'dean' && actualStudentId) {
+          data = await resultApi.getDeanStudentTranscript(actualStudentId);
+        } else {
+          return;
+        }
+        setTranscript(data);
+      } catch {
+        toast.error('Failed to load transcript');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadTranscript();
+  }, [isAuthenticated, role, actualStudentId, navigate]);
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const handleDownloadPDF = async () => {
+    try {
+      // For students, use the existing PDF endpoint
+      if (role === 'student') {
+        const response = await fetch('/api/auth/student/transcript', {
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
+          },
+        });
+        if (response.ok) {
+          const blob = await response.blob();
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `transcript_${transcript?.student.name.replace(' ', '_')}.pdf`;
+          document.body.appendChild(a);
+          a.click();
+          window.URL.revokeObjectURL(url);
+          document.body.removeChild(a);
+        } else {
+          toast.error('Failed to download transcript');
+        }
+      } else {
+        // For HOD/Dean, use print view
+        handlePrint();
+      }
+    } catch {
+      toast.error('Failed to download transcript');
+    }
+  };
+
+  if (!isAuthenticated) return null;
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-20">
+        <Loader2 className="w-8 h-8 animate-spin text-gray-400" />
+      </div>
+    );
+  }
+
+  if (!transcript || transcript.semesters.length === 0) {
+    return (
+      <div className="bg-white p-12 text-center border border-gray-100">
+        <GraduationCap className="w-16 h-16 mx-auto text-gray-300 mb-4" />
+        <h2 className="text-xl font-bold text-gray-900 mb-2">No Transcript Available</h2>
+        <p className="text-gray-500">No published results found for this student.</p>
+      </div>
+    );
+  }
+
+  const semesterKey = (sem: TranscriptData['semesters'][0]) => `${sem.session}|${sem.semester}`;
+
+  return (
+    <>
+      <Helmet>
+        <title>Academic Transcript | Bayelsa Medical University</title>
+        <style>{`
+          @media print {
+            @page {
+              size: A4 landscape;
+              margin: 12mm;
+            }
+            body {
+              font-size: 9pt;
+            }
+            .print-header img {
+              max-width: 120px !important;
+              max-height: 120px !important;
+              height: auto !important;
+            }
+            .print-header h1 {
+              font-size: 12pt !important;
+            }
+            .print-header h2 {
+              font-size: 9pt !important;
+            }
+            .print-header p {
+              font-size: 7pt !important;
+            }
+            table {
+              font-size: 7pt !important;
+            }
+            th, td {
+              padding: 3px 2px !important;
+            }
+          }
+        `}</style>
+      </Helmet>
+
+      <div className="print:shadow-none">
+        {/* Header */}
+        <div className="bg-white border border-gray-100 shadow-sm p-6 mb-6 print:shadow-none print:border-none print-header">
+          <div className="flex items-start justify-between">
+            <div>
+              <img src="/logo.png" alt="BMU Logo" className="h-20 w-auto mb-2" />
+              <h1 className="text-2xl font-bold text-gray-900">Academic Transcript</h1>
+              <h2 className="text-lg text-red-700 font-normal">Bayelsa Medical University</h2>
+              <p className="text-sm text-gray-500">Office of the Registrar | Yenagoa, Bayelsa State, Nigeria</p>
+            </div>
+            <div className="flex items-center gap-2 print:hidden">
+              <button
+                onClick={handlePrint}
+                className="flex items-center gap-2 px-4 py-2 bg-ink-900 text-white text-sm font-medium hover:bg-ink-900/90 transition"
+              >
+                <Printer className="w-4 h-4" /> Print
+              </button>
+              <button
+                onClick={handleDownloadPDF}
+                className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-sm font-medium hover:bg-gray-50 transition"
+              >
+                <Download className="w-4 h-4" /> Download PDF
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Student Info */}
+        <div className="bg-white border border-gray-100 shadow-sm p-6 mb-6 print:shadow-none print:border-none">
+          <h2 className="text-lg font-bold text-gray-900 mb-4">Student Information</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <span className="text-sm text-gray-500">Name:</span>
+              <span className="ml-2 font-medium text-gray-900">{transcript.student.name}</span>
+            </div>
+            <div>
+              <span className="text-sm text-gray-500">Matric Number:</span>
+              <span className="ml-2 font-medium text-gray-900">{transcript.student.matric_number}</span>
+            </div>
+            <div>
+              <span className="text-sm text-gray-500">Program:</span>
+              <span className="ml-2 font-medium text-gray-900">{transcript.student.program}</span>
+            </div>
+            <div>
+              <span className="text-sm text-gray-500">Department:</span>
+              <span className="ml-2 font-medium text-gray-900">{transcript.student.department}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Semesters */}
+        <div className="space-y-4 print:space-y-2">
+          {transcript.semesters.map((semester, idx) => {
+            const key = semesterKey(semester);
+            const isExpanded = expandedSemester === key;
+            return (
+              <motion.div
+                key={key}
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: idx * 0.05 }}
+                className="bg-white border border-gray-100 shadow-sm print:shadow-none print:border print:mb-4"
+              >
+                <button
+                  onClick={() => setExpandedSemester(isExpanded ? null : key)}
+                  className="w-full flex items-center justify-between p-4 hover:bg-gray-50 transition print:hover:bg-transparent"
+                >
+                  <div className="flex items-center gap-4">
+                    <div className="w-10 h-10 bg-ink-900/5 flex items-center justify-center print:bg-gray-100">
+                      <Award className="w-5 h-5 text-ink-900" />
+                    </div>
+                    <div className="text-left">
+                      <h3 className="font-bold text-gray-900">{semester.session} - {semester.semester} Semester</h3>
+                      <p className="text-sm text-gray-500">Level {semester.level} • {semester.courses.length} Course{semester.courses.length !== 1 ? 's' : ''}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="text-right">
+                      <div className="text-xs text-gray-500">GPA</div>
+                      <div className="font-bold text-ink-900">{semester.gpa.toFixed(2)}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-xs text-gray-500">CGPA</div>
+                      <div className="font-bold text-ink-900">{semester.cgpa.toFixed(2)}</div>
+                    </div>
+                    {semester.degree_classification && (
+                      <span className={`px-2 py-1 text-xs font-semibold ${CLASSIFICATION_COLORS[semester.degree_classification] || 'bg-gray-100 text-gray-700'} print:bg-gray-100 print:text-gray-800`}>
+                        {CLASSIFICATION_LABELS[semester.degree_classification] || semester.degree_classification}
+                      </span>
+                    )}
+                    {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400 print:hidden" /> : <ChevronDown className="w-5 h-5 text-gray-400 print:hidden" />}
+                  </div>
+                </button>
+
+                {(isExpanded || true) && (
+                  <div className="border-t border-gray-100 print:border-gray-300">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm print:text-xs">
+                        <thead>
+                          <tr className="bg-gray-50 border-b print:bg-gray-100">
+                            <th className="text-left px-4 py-2 font-semibold text-gray-700 print:px-2 print:py-1">S/N</th>
+                            <th className="text-left px-4 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Code</th>
+                            <th className="text-left px-4 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Course Title</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Units</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">CA</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Exam</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Total</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">Grade</th>
+                            <th className="text-center px-3 py-2 font-semibold text-gray-700 print:px-2 print:py-1">GP</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {semester.courses.map((course, ci) => (
+                            <tr key={course.id} className="border-b hover:bg-gray-50 print:hover:bg-transparent">
+                              <td className="px-4 py-2 text-gray-500 print:px-2 print:py-1">{ci + 1}</td>
+                              <td className="px-4 py-2 font-medium text-gray-900 print:px-2 print:py-1">{course.course_code}</td>
+                              <td className="px-4 py-2 text-gray-700 print:px-2 print:py-1">{course.course_title}</td>
+                              <td className="px-3 py-2 text-center print:px-2 print:py-1">{course.credit_units}</td>
+                              <td className="px-3 py-2 text-center print:px-2 print:py-1">{course.assignment_score?.toFixed(1) ?? '-'}</td>
+                              <td className="px-3 py-2 text-center print:px-2 print:py-1">{course.exam_score?.toFixed(1) ?? '-'}</td>
+                              <td className="px-3 py-2 text-center font-medium print:px-2 print:py-1">{course.total_score?.toFixed(1) ?? '-'}</td>
+                              <td className="px-3 py-2 text-center print:px-2 print:py-1">
+                                <span className={`inline-block px-2 py-0.5 text-xs font-bold ${GRADE_COLORS[course.grade] || 'bg-gray-100 text-gray-600'} print:bg-gray-100 print:text-gray-800`}>
+                                  {course.grade || '-'}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-center font-medium print:px-2 print:py-1">{course.grade_point?.toFixed(2) ?? '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="px-4 py-3 bg-gray-50 border-t flex items-center justify-between text-sm print:bg-gray-100 print:px-2 print:py-1">
+                      <div className="text-gray-600">
+                        <span className="font-semibold">Total Credit Units:</span> {semester.courses.reduce((s, c) => s + c.credit_units, 0)}
+                      </div>
+                      <div className="flex items-center gap-4">
+                        <div><span className="text-gray-500">GPA:</span> <span className="font-bold text-ink-900">{semester.gpa.toFixed(2)}</span></div>
+                        <div><span className="text-gray-500">CGPA:</span> <span className="font-bold text-ink-900">{semester.cgpa.toFixed(2)}</span></div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            );
+          })}
+        </div>
+
+        {/* Summary */}
+        <div className="bg-white border border-gray-100 shadow-sm p-6 mt-6 print:shadow-none print:border print:mt-4">
+          <h2 className="text-lg font-bold text-gray-900 mb-4">Summary</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="bg-gray-50 p-4 rounded">
+              <div className="text-sm text-gray-500">Cumulative GPA (CGPA)</div>
+              <div className="text-2xl font-bold text-ink-900">{transcript.cgpa.toFixed(2)}</div>
+            </div>
+            <div className="bg-gray-50 p-4 rounded">
+              <div className="text-sm text-gray-500">Total Semesters</div>
+              <div className="text-2xl font-bold text-ink-900">{transcript.total_semesters}</div>
+            </div>
+            <div className="bg-gray-50 p-4 rounded">
+              <div className="text-sm text-gray-500">Total Courses</div>
+              <div className="text-2xl font-bold text-ink-900">
+                {transcript.semesters.reduce((sum, sem) => sum + sem.courses.length, 0)}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="mt-8 text-center text-sm text-gray-500 print:mt-4">
+          <p>This transcript is computer-generated and valid without signature.</p>
+          <p className="mt-1">Bayelsa Medical University, Yenagoa | www.bmu.edu.ng</p>
+        </div>
+      </div>
+    </>
+  );
+};
+
+// Role-specific wrapper components for routing
+export const StudentTranscript = () => <TranscriptView role="student" />;
+export const HodTranscript = () => <TranscriptView role="hod" />;
+export const DeanTranscript = () => <TranscriptView role="dean" />;

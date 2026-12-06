@@ -130,7 +130,18 @@ class StudentResult(models.Model):
         ('pass', 'Pass'),
         ('probation', 'Probation'),
     ], default='good')
-    
+
+    # Degree classification (Nigerian university standard)
+    degree_classification = models.CharField(max_length=50, choices=[
+        ('first_class', 'First Class'),
+        ('second_class_upper', 'Second Class Upper'),
+        ('second_class_lower', 'Second Class Lower'),
+        ('third_class', 'Third Class'),
+        ('pass', 'Pass'),
+        ('clear_stand', 'Clear Stand'),
+        ('probation', 'Probation'),
+    ], blank=True, help_text="Degree classification based on CGPA")
+
     # Remarks
     remarks = models.TextField(blank=True)
     is_published = models.BooleanField(default=False)
@@ -636,23 +647,201 @@ class StudentCourse(models.Model):
         return f"{self.student.full_name} - {self.course.code} ({self.session})"
 
 
+class CourseAssessment(models.Model):
+    """Individual CA (continuous assessment) scores for a student in a course.
+
+    Multiple CAs per course are averaged to produce the final CA score
+    which is stored as assignment_score on StudentCourse.
+    """
+
+    student_course = models.ForeignKey(
+        StudentCourse, on_delete=models.CASCADE, related_name='assessments'
+    )
+    ca_number = models.PositiveIntegerField(help_text="CA sequence number (1, 2, 3...)")
+    title = models.CharField(max_length=100, blank=True, help_text="e.g., Test 1, Quiz, Assignment")
+    score = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    max_score = models.DecimalField(max_digits=5, decimal_places=2, default=100)
+    weight = models.DecimalField(
+        max_digits=5, decimal_places=2, default=1,
+        help_text="Weight for weighted average (default 1 = equal weight)"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Course Assessment"
+        verbose_name_plural = "Course Assessments"
+        unique_together = ['student_course', 'ca_number']
+        ordering = ['ca_number']
+
+    def __str__(self):
+        return f"{self.student_course.student.full_name} - {self.student_course.course.code} CA{self.ca_number}"
+
+
+class Hostel(models.Model):
+    """A hostel building on a campus."""
+
+    GENDER_CHOICES = [
+        ('male', 'Male'),
+        ('female', 'Female'),
+        ('mixed', 'Mixed'),
+    ]
+
+    name = models.CharField(max_length=200, help_text="e.g., Male Hostel A")
+    campus = models.CharField(max_length=100, help_text="e.g., Yenagoa, Sampou")
+    gender = models.CharField(max_length=10, choices=GENDER_CHOICES, default='mixed')
+    condition_notes = models.TextField(blank=True, help_text="Public condition/amenities info")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['campus', 'name']
+        verbose_name = "Hostel"
+        verbose_name_plural = "Hostels"
+
+    def __str__(self):
+        return f"{self.name} ({self.campus})"
+
+
+class HostelRoom(models.Model):
+    """A room inside a hostel building. Contains bunk beds."""
+
+    hostel = models.ForeignKey(Hostel, on_delete=models.CASCADE, related_name='rooms')
+    room_number = models.CharField(max_length=20)
+    beds_count = models.PositiveIntegerField(default=4, help_text="Number of bunk beds (each has up/down)")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['hostel', 'room_number']
+        unique_together = [['hostel', 'room_number']]
+        verbose_name = "Hostel Room"
+        verbose_name_plural = "Hostel Rooms"
+
+    def __str__(self):
+        return f"{self.hostel.name} - Room {self.room_number}"
+
+    @property
+    def capacity(self):
+        """Total bed spaces = beds_count * 2 (up + down)."""
+        return self.beds_count * 2
+
+
+class BedSpace(models.Model):
+    """An individual bed space (up or down of a bunk bed)."""
+
+    POSITION_CHOICES = [
+        ('up', 'Upper'),
+        ('down', 'Lower'),
+    ]
+    STATUS_CHOICES = [
+        ('available', 'Available'),
+        ('allocated', 'Allocated'),
+        ('reserved', 'Reserved'),
+        ('maintenance', 'Maintenance'),
+    ]
+
+    room = models.ForeignKey(HostelRoom, on_delete=models.CASCADE, related_name='bed_spaces')
+    bed_number = models.PositiveIntegerField(help_text="Bunk bed number within the room (1-4)")
+    position = models.CharField(max_length=10, choices=POSITION_CHOICES)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='available')
+    allocation = models.ForeignKey('HostelAllocation', on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name='bed_spaces')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['room', 'bed_number', 'position']
+        unique_together = [['room', 'bed_number', 'position']]
+        verbose_name = "Bed Space"
+        verbose_name_plural = "Bed Spaces"
+
+    def __str__(self):
+        return f"{self.room} - Bed {self.bed_number} {self.get_position_display()}"
+
+    @property
+    def full_address(self):
+        """Campus > Building > Room > Bed# > Up/Down"""
+        return (f"{self.room.hostel.campus} > {self.room.hostel.name} > "
+                f"Room {self.room.room_number} > Bed {self.bed_number} {self.get_position_display()}")
+
+
+class HostelReservation(models.Model):
+    """Reserved rooms/spaces for stakeholders (not in general pool)."""
+
+    room = models.ForeignKey(HostelRoom, on_delete=models.CASCADE, related_name='reservations')
+    reserved_for = models.CharField(max_length=200, help_text="Stakeholder name/purpose")
+    purpose = models.TextField(blank=True)
+    session = models.CharField(max_length=50, help_text="e.g., 2025/2026")
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                    null=True, related_name='hostel_reservations')
+    created_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Hostel Reservation"
+        verbose_name_plural = "Hostel Reservations"
+
+    def __str__(self):
+        return f"{self.room} reserved for {self.reserved_for} ({self.session})"
+
+
 class HostelAllocation(models.Model):
     """Student hostel accommodation request/allocation"""
 
     STATUS_CHOICES = [
-        ('pending', 'Pending'),
+        ('pending', 'Pending Approval'),
+        ('offered', 'Allocation Offered'),
+        ('accepted', 'Accepted - Awaiting Payment'),
         ('allocated', 'Allocated'),
         ('rejected', 'Rejected'),
+        ('expired', 'Expired'),
         ('cancelled', 'Cancelled'),
+    ]
+
+    ALLOCATION_TYPE_CHOICES = [
+        ('general', 'General Pool'),
+        ('auto_100level', 'Auto 100-Level'),
+        ('reserved_manual', 'Reserved (Manual)'),
+    ]
+
+    PAYMENT_STATUS_CHOICES = [
+        ('unpaid', 'Unpaid'),
+        ('pending', 'Payment Pending'),
+        ('paid', 'Paid'),
     ]
 
     student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                                 related_name='hostel_allocations')
     session = models.CharField(max_length=50, help_text="e.g., 2025/2026")
-    hostel_name = models.CharField(max_length=200)
+    hostel_name = models.CharField(max_length=200, blank=True)
     room_number = models.CharField(max_length=20, blank=True)
     bed_space = models.CharField(max_length=20, blank=True)
+
+    # Link to physical bed space
+    bed_space_obj = models.ForeignKey(BedSpace, on_delete=models.SET_NULL,
+                                      null=True, blank=True, related_name='allocations')
+
+    allocation_type = models.CharField(max_length=20, choices=ALLOCATION_TYPE_CHOICES,
+                                       default='general')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+
+    # Payment tracking
+    payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS_CHOICES,
+                                      default='unpaid')
+    payment_amount = models.DecimalField(max_digits=12, decimal_places=2, default=100000,
+                                         help_text="Hostel accommodation fee")
+    payment_deadline = models.DateTimeField(null=True, blank=True,
+                                            help_text="Deadline to pay after acceptance")
+    payment_reference = models.CharField(max_length=100, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    # Response tracking
+    responded_at = models.DateTimeField(null=True, blank=True,
+                                        help_text="When student accepted/rejected offer")
+
     requested_at = models.DateTimeField(auto_now_add=True)
     allocated_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -664,3 +853,24 @@ class HostelAllocation(models.Model):
 
     def __str__(self):
         return f"{self.student.full_name} - {self.hostel_name} ({self.get_status_display()})"
+
+
+class HostelRule(models.Model):
+    """Hostel rules and penalties shown to students."""
+
+    title = models.CharField(max_length=200)
+    description = models.TextField()
+    penalty = models.CharField(max_length=300, blank=True, help_text="Consequent penalty")
+    category = models.CharField(max_length=50, default='general',
+                                help_text="e.g., conduct, visitors, noise, cleanliness")
+    display_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', 'category', 'title']
+        verbose_name = "Hostel Rule"
+        verbose_name_plural = "Hostel Rules"
+
+    def __str__(self):
+        return self.title

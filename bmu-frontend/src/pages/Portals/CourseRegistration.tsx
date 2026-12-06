@@ -85,8 +85,10 @@ export const CourseRegistration = () => {
   });
 
   const totalUnits = registration?.total_credit_units ?? selectedCourses.reduce((s, c) => s + c.credit_units, 0);
-  const maxUnits = 24;
-  const canSubmit = registration?.status === 'draft' && selectedCourses.length > 0;
+  const maxUnits = registration?.max_credit_units ?? 24;
+  const minUnits = registration?.min_credit_units ?? 0;
+  const meetsMinLoad = minUnits === 0 || totalUnits >= minUnits;
+  const canSubmit = registration?.status === 'draft' && selectedCourses.length > 0 && meetsMinLoad;
 
   const statusIndex = STEPS.findIndex((s) => s.key === registration?.status);
   const currentStepIndex = statusIndex >= 0 ? statusIndex : 0;
@@ -396,6 +398,13 @@ export const CourseRegistration = () => {
                         {totalUnits}/{maxUnits}
                       </span>
                     </div>
+                    {minUnits > 0 && (
+                      <p className={`text-xs mt-1 ${meetsMinLoad ? 'text-green-600' : 'text-amber-600'}`}>
+                        {meetsMinLoad
+                          ? `Minimum load met (${minUnits} units required)`
+                          : `Minimum load: ${minUnits} units required — add ${minUnits - totalUnits} more`}
+                      </p>
+                    )}
                   </div>
 
                   <div className="divide-y divide-gray-100 max-h-96 overflow-y-auto">
@@ -406,7 +415,12 @@ export const CourseRegistration = () => {
                     ) : selectedCourses.map((course) => (
                       <div key={course.id} className="px-5 py-3 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-gray-900 truncate">{course.code}</p>
+                          <p className="text-sm font-medium text-gray-900 truncate">
+                            {course.code}
+                            {course.is_gst && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-semibold bg-purple-100 text-purple-700 align-middle">GST</span>
+                            )}
+                          </p>
                           <p className="text-xs text-gray-500 truncate">{course.title}</p>
                         </div>
                         <div className="flex items-center gap-2 flex-shrink-0">

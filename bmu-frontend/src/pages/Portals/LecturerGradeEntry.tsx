@@ -7,14 +7,14 @@ import {
   BookOpen, Save, Send, Loader2
 } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
-import { lecturerApi, type LecturerCourse, type CourseResult, type GradeUploadPayload } from '../../services/api';
+import { lecturerApi, type LecturerCourse, type CourseResult, type GradeUploadPayload, type CAScore } from '../../services/api';
 
 export const LecturerGradeEntry = () => {
   const { isAuthenticated, user } = useAuth();
   const navigate = useNavigate();
 
   const [courses, setCourses] = useState<LecturerCourse[]>([]);
-  const [selectedCourse, setSelectedCourse] = useState<number | null>(null);
+  const [selectedCourse, setSelectedCourse] = useState<LecturerCourse | null>(null);
   const [students, setStudents] = useState<CourseResult[]>([]);
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(false);
@@ -39,11 +39,40 @@ export const LecturerGradeEntry = () => {
       return;
     }
     setLoadingStudents(true);
-    lecturerApi.getCourseStudents(session, semester, selectedCourse)
+    lecturerApi.getCourseStudents(session, semester, selectedCourse.id)
       .then(setStudents)
       .catch(() => toast.error('Failed to load students'))
       .finally(() => setLoadingStudents(false));
   }, [selectedCourse, session, semester]);
+
+  const caCount = selectedCourse?.ca_count || 2;
+
+  const getCA = (student: CourseResult, caNumber: number): CAScore | undefined => {
+    return student.ca_scores?.find(c => c.ca_number === caNumber);
+  };
+
+  const updateCAScore = (
+    studentId: number,
+    caNumber: number,
+    value: string
+  ) => {
+    setStudents(prev => prev.map(s => {
+      if (s.id !== studentId && s.student_id !== studentId) return s;
+      const existing = s.ca_scores || [];
+      const caIndex = existing.findIndex(c => c.ca_number === caNumber);
+      const newCA: CAScore = {
+        ca_number: caNumber,
+        score: value === '' ? null : parseFloat(value) || 0,
+        title: `CA${caNumber}`,
+        max_score: 100,
+        weight: 1,
+      };
+      const newScores = caIndex >= 0
+        ? existing.map((c, i) => i === caIndex ? newCA : c)
+        : [...existing, newCA];
+      return { ...s, ca_scores: newScores };
+    }));
+  };
 
   const updateScore = (
     studentId: number,
@@ -57,15 +86,34 @@ export const LecturerGradeEntry = () => {
     ));
   };
 
+  const computeAverageCA = (student: CourseResult): number | null => {
+    if (!student.ca_scores || student.ca_scores.length === 0) return null;
+    const validScores = student.ca_scores.filter(c => c.score !== null);
+    if (validScores.length === 0) return null;
+    const total = validScores.reduce((sum, c) => sum + (c.score || 0), 0);
+    const avgPct = total / validScores.length;
+    // Scale to CA marks out of 30
+    return (avgPct * 0.3);
+  };
+
+  const computeAvgCAPct = (student: CourseResult): number | null => {
+    if (!student.ca_scores || student.ca_scores.length === 0) return null;
+    const validScores = student.ca_scores.filter(c => c.score !== null);
+    if (validScores.length === 0) return null;
+    const total = validScores.reduce((sum, c) => sum + (c.score || 0), 0);
+    return total / validScores.length;
+  };
+
   const buildPayload = (): GradeUploadPayload | null => {
     if (!selectedCourse) return null;
     const scores = students.map(s => ({
       student_id: s.student_id,
-      assignment_score: s.assignment_score ?? null,
+      assignment_score: computeAverageCA(s),
       exam_score: s.exam_score ?? null,
       attendance_percentage: s.attendance_percentage ?? null,
+      ca_scores: s.ca_scores || [],
     }));
-    return { session, semester, course_id: selectedCourse, scores };
+    return { session, semester, course_id: selectedCourse.id, scores };
   };
 
   const handleSave = async () => {
@@ -117,14 +165,14 @@ export const LecturerGradeEntry = () => {
             ) : (
               <div className="flex flex-wrap gap-2">
                 {courses.map(c => (
-                  <button key={c.id} onClick={() => setSelectedCourse(c.id)}
+                  <button key={c.id} onClick={() => setSelectedCourse(c)}
                     className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border transition ${
-                      selectedCourse === c.id
+                      selectedCourse?.id === c.id
                         ? 'bg-ink-900 text-white border-ink-900'
                         : 'bg-white text-gray-700 border-gray-200 hover:border-ink-900'
                     }`}>
                     <BookOpen className="w-4 h-4" />
-                    {c.code} - {c.title}
+                    {c.code} - {c.title} ({c.ca_count} CA{c.ca_count > 1 ? 's' : ''})
                   </button>
                 ))}
               </div>
@@ -151,15 +199,22 @@ export const LecturerGradeEntry = () => {
                           <th className="text-left px-4 py-3 font-semibold text-gray-700">Matric No</th>
                           <th className="text-left px-4 py-3 font-semibold text-gray-700">Student Name</th>
                           <th className="text-center px-3 py-3 font-semibold text-gray-700">Attendance (%)</th>
-                          <th className="text-center px-3 py-3 font-semibold text-gray-700">CA Score</th>
-                          <th className="text-center px-3 py-3 font-semibold text-gray-700">Exam Score</th>
-                          <th className="text-center px-3 py-3 font-semibold text-gray-700">Total</th>
+                          {/* Dynamic CA columns */}
+                          {Array.from({ length: caCount }, (_, i) => i + 1).map(caNum => (
+                            <th key={caNum} className="text-center px-3 py-3 font-semibold text-gray-700">CA{caNum}</th>
+                          ))}
+                          <th className="text-center px-3 py-3 font-semibold text-gray-700">Avg CA %</th>
+                          <th className="text-center px-3 py-3 font-semibold text-gray-700">CA (/30)</th>
+                          <th className="text-center px-3 py-3 font-semibold text-gray-700">Exam (/70)</th>
+                          <th className="text-center px-3 py-3 font-semibold text-gray-700">Total (/100)</th>
                           <th className="text-center px-3 py-3 font-semibold text-gray-700">Grade</th>
                         </tr>
                       </thead>
                       <tbody>
                         {students.map((s, i) => {
-                          const total = (s.assignment_score ?? 0) + (s.exam_score ?? 0);
+                          const avgCAPct = computeAvgCAPct(s);
+                          const caMarks = computeAverageCA(s);
+                          const total = (caMarks ?? 0) + (s.exam_score ?? 0);
                           return (
                             <tr key={s.id || i} className="border-b hover:bg-gray-50">
                               <td className="px-4 py-2 text-gray-500">{i + 1}</td>
@@ -171,14 +226,26 @@ export const LecturerGradeEntry = () => {
                                   onChange={e => updateScore(s.student_id, 'attendance_percentage', e.target.value)}
                                   className="w-20 px-2 py-1 text-center border border-gray-200 focus:ring-2 focus:ring-ink-900 focus:border-transparent outline-none text-sm" />
                               </td>
-                              <td className="px-3 py-2">
-                                <input type="number" min="0" max="100" step="0.1"
-                                  value={s.assignment_score ?? ''}
-                                  onChange={e => updateScore(s.student_id, 'assignment_score', e.target.value)}
-                                  className="w-20 px-2 py-1 text-center border border-gray-200 focus:ring-2 focus:ring-ink-900 focus:border-transparent outline-none text-sm" />
+                              {/* Dynamic CA input columns */}
+                              {Array.from({ length: caCount }, (_, idx) => idx + 1).map(caNum => {
+                                const ca = getCA(s, caNum);
+                                return (
+                                  <td key={caNum} className="px-3 py-2">
+                                    <input type="number" min="0" max="100" step="0.1"
+                                      value={ca?.score ?? ''}
+                                      onChange={e => updateCAScore(s.student_id, caNum, e.target.value)}
+                                      className="w-20 px-2 py-1 text-center border border-gray-200 focus:ring-2 focus:ring-ink-900 focus:border-transparent outline-none text-sm" />
+                                  </td>
+                                );
+                              })}
+                              <td className="px-3 py-2 text-center font-medium text-gray-600">
+                                {avgCAPct !== null ? avgCAPct.toFixed(1) + '%' : '-'}
+                              </td>
+                              <td className="px-3 py-2 text-center font-medium text-gray-700">
+                                {caMarks !== null ? caMarks.toFixed(1) : '-'}
                               </td>
                               <td className="px-3 py-2">
-                                <input type="number" min="0" max="100" step="0.1"
+                                <input type="number" min="0" max="70" step="0.1"
                                   value={s.exam_score ?? ''}
                                   onChange={e => updateScore(s.student_id, 'exam_score', e.target.value)}
                                   className="w-20 px-2 py-1 text-center border border-gray-200 focus:ring-2 focus:ring-ink-900 focus:border-transparent outline-none text-sm" />

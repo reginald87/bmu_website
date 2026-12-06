@@ -176,7 +176,21 @@ class Department(models.Model):
                            help_text="Head of Department - links to user profile")
     hod_display_name = models.CharField(max_length=200, blank=True,
                                         help_text="Display name if HOD not in system")
-    
+
+    # Academic standard
+    pass_mark = models.DecimalField(
+        max_digits=5, decimal_places=2, default=40.00,
+        help_text="Minimum total score (%) required to pass a course in this department. "
+                  "Scores below this are treated as fail/carryover regardless of grade letter.",
+    )
+
+    # Transfer eligibility — minimum CGPA for inter-departmental transfer
+    # suggestions (null/blank = no CGPA requirement)
+    transfer_min_cgpa = models.DecimalField(
+        max_digits=4, decimal_places=2, null=True, blank=True,
+        help_text="Minimum CGPA for a student to be eligible to transfer into this department (blank = no requirement)",
+    )
+
     # Staff
     staff_members = models.ManyToManyField(settings.AUTH_USER_MODEL, 
                                            related_name='departments',
@@ -254,12 +268,29 @@ class Program(models.Model):
         ('professional', 'Professional'),
     ]
 
+    CURRICULUM_FRAMEWORK_CHOICES = [
+        ('bmas', 'BMAS (Benchmark Minimum Academic Standards)'),
+        ('ccmas', 'CCMAS (Core Curriculum & Minimum Academic Standards)'),
+    ]
+
     # Basic info
     title = models.CharField(max_length=300)
     slug = models.SlugField(unique=True)
     degree = models.CharField(max_length=50, blank=True, help_text="e.g., MBBS, B.NSc, BMLS")
     level = models.CharField(max_length=20, choices=LEVEL_CHOICES)
     category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default='undergraduate')
+    curriculum_framework = models.CharField(
+        max_length=10, choices=CURRICULUM_FRAMEWORK_CHOICES, default='ccmas',
+        help_text="NUC curriculum framework: BMAS or CCMAS",
+    )
+
+    # Credit load limits (0 = use system default)
+    min_credit_units = models.PositiveIntegerField(
+        default=0, help_text="Minimum credit units per semester (0 = no minimum)"
+    )
+    max_credit_units = models.PositiveIntegerField(
+        default=0, help_text="Maximum credit units per semester (0 = system default 24)"
+    )
     
     # Duration and intake
     duration = models.CharField(max_length=50,
@@ -432,6 +463,10 @@ class ProgramCurriculumYear(models.Model):
 
 
 class ProgramCurriculumCourse(models.Model):
+    is_core = models.BooleanField(
+        default=True,
+        help_text="NUC-mandated core curriculum (70% under CCMAS) vs institutional elective (30%)",
+    )
     """Individual courses within a curriculum year"""
     curriculum_year = models.ForeignKey(ProgramCurriculumYear, on_delete=models.CASCADE, related_name='courses')
     course = models.ForeignKey(
@@ -478,6 +513,10 @@ class Course(models.Model):
     
     code = models.CharField(max_length=20, unique=True)
     title = models.CharField(max_length=200)
+    is_gst = models.BooleanField(
+        default=False,
+        help_text="General Studies course (CCMAS: 12 credit units across 6 courses)",
+    )
     description = models.TextField(blank=True)
     
     # Details
@@ -504,7 +543,16 @@ class Course(models.Model):
     
     # Prerequisites
     prerequisites = models.ManyToManyField('self', symmetrical=False, blank=True)
-    
+
+    pass_mark = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        help_text="Minimum total score (%) to pass this course. Leave blank to use the department's pass mark.",
+    )
+
+    ca_count = models.PositiveIntegerField(
+        default=2, help_text="Number of CAs (continuous assessments) for this course"
+    )
+
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     
@@ -1039,3 +1087,130 @@ class RegistrationPeriod(models.Model):
         from django.utils import timezone
         now = timezone.now()
         return self.late_registration_opens_at <= now <= self.late_registration_closes_at
+
+
+class DepartmentTransfer(models.Model):
+    """Inter-departmental transfer of a student.
+
+    Workflow:
+      pending_source_hod   — student initiated; awaiting HOD of source dept
+      pending_source_dean  — HOD of source dept approved; awaiting Dean of source dept
+      pending_target_hod   — Dean of source dept approved; awaiting target HOD review
+      pending_target_dean  — target HOD reviewed + set equivalences; awaiting target Dean
+      approved / rejected / cancelled
+    """
+    STATUS_CHOICES = [
+        ('pending_source_hod', 'Pending Source HOD'),
+        ('pending_source_dean', 'Pending Source Dean'),
+        ('pending_target_hod', 'Pending Target HOD'),
+        ('pending_target_dean', 'Pending Target Dean'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name='department_transfers')
+    from_department = models.ForeignKey(Department, on_delete=models.PROTECT,
+                                        related_name='transfers_out')
+    to_department = models.ForeignKey(Department, on_delete=models.PROTECT,
+                                      related_name='transfers_in')
+    from_program = models.ForeignKey(Program, on_delete=models.PROTECT,
+                                     related_name='transfers_out')
+    to_program = models.ForeignKey(Program, on_delete=models.PROTECT,
+                                   related_name='transfers_in')
+
+    reason = models.TextField(blank=True)
+    level_entered = models.PositiveIntegerField(
+        default=200, help_text="Level the student enters in the new department (e.g., 200)"
+    )
+    effective_session = models.CharField(max_length=20, blank=True,
+                                         help_text="e.g., 2025/2026")
+    effective_semester = models.CharField(max_length=10, blank=True,
+                                          choices=[('first', 'First'), ('second', 'Second')])
+
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES,
+                              default='pending_source_hod')
+
+    initiated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                      null=True, related_name='transfers_initiated')
+    source_hod = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name='transfers_source_hod_approved')
+    source_hod_at = models.DateTimeField(null=True, blank=True)
+    source_dean = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                    null=True, blank=True, related_name='transfers_source_approved')
+    source_dean_at = models.DateTimeField(null=True, blank=True)
+    target_hod = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name='transfers_target_reviewed')
+    target_hod_at = models.DateTimeField(null=True, blank=True)
+    target_dean = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                    null=True, blank=True, related_name='transfers_target_approved')
+    target_dean_at = models.DateTimeField(null=True, blank=True)
+
+    rejection_reason = models.TextField(blank=True)
+    notes = models.TextField(blank=True, help_text="Internal notes from reviewers")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.student.full_name}: {self.from_department.name} → {self.to_department.name} ({self.status})"
+
+
+class TransferCourseMapping(models.Model):
+    """Per-transfer equivalence: a course the student passed in the source
+    department satisfies a curriculum requirement in the target program."""
+
+    transfer = models.ForeignKey(DepartmentTransfer, on_delete=models.CASCADE,
+                                 related_name='mappings')
+    source_course = models.ForeignKey(Course, on_delete=models.PROTECT,
+                                      related_name='transfer_mappings_source')
+    target_curriculum_course = models.ForeignKey(
+        ProgramCurriculumCourse, on_delete=models.PROTECT,
+        related_name='transfer_mappings',
+        help_text="Curriculum requirement in the target program this satisfies",
+    )
+    credit_units_awarded = models.PositiveIntegerField(
+        default=0, help_text="Credit units credited (0 = use target course units)"
+    )
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, related_name='transfer_mappings_created')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('transfer', 'source_course')
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.source_course.code} → {self.target_curriculum_course.name}"
+
+
+class CreditAward(models.Model):
+    """Records that a student's prior result satisfies a requirement in their
+    new program after an approved transfer. Does not fabricate a grade — the
+    original StudentCourse remains the grade of record."""
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name='credit_awards')
+    transfer = models.ForeignKey(DepartmentTransfer, on_delete=models.CASCADE,
+                                 related_name='credit_awards')
+    source_course = models.ForeignKey(Course, on_delete=models.PROTECT,
+                                      related_name='credit_awards')
+    target_curriculum_course = models.ForeignKey(
+        ProgramCurriculumCourse, on_delete=models.PROTECT,
+        related_name='credit_awards',
+    )
+    credit_units = models.PositiveIntegerField(default=0)
+    grade = models.CharField(max_length=5, blank=True,
+                             help_text="Grade earned in the source course (for reference)")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('student', 'target_curriculum_course')
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.student.full_name}: {self.source_course.code} → {self.target_curriculum_course.name}"

@@ -77,6 +77,9 @@ export const DeanDashboard = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {[
                 { title: 'Approve Results', desc: 'Review HOD-approved results', link: '/portals/dean/approve-results', icon: CheckSquare },
+                { title: 'Result Summary', desc: 'View faculty result statistics', link: '/portals/dean/results-summary', icon: BarChart3 },
+                { title: 'Faculty Results', desc: 'View all student results in faculty', link: '/portals/dean/faculty-results', icon: BookOpen },
+                { title: 'Result Archive', desc: 'Search and print published results', link: '/portals/dean/results-archive', icon: BookOpen },
                 { title: 'Faculty Reports', desc: 'Faculty performance analytics', link: '/portals/admin/analytics', icon: BarChart3 },
                 { title: 'Department Overview', desc: 'View all departments under faculty', link: '#', icon: Building },
                 { title: 'Batch Publish', desc: 'Publish approved results', link: '/portals/admin/batch-publish', icon: BookOpen },

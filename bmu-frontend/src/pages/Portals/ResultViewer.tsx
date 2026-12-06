@@ -29,6 +29,26 @@ const STATUS_LABELS: Record<string, string> = {
   probation_withdrawn: 'Probation - Withdrawn',
 };
 
+const CLASSIFICATION_LABELS: Record<string, string> = {
+  first_class: 'First Class',
+  second_class_upper: 'Second Class Upper',
+  second_class_lower: 'Second Class Lower',
+  third_class: 'Third Class',
+  pass: 'Pass',
+  clear_stand: 'Clear Stand',
+  probation: 'Probation',
+};
+
+const CLASSIFICATION_COLORS: Record<string, string> = {
+  first_class: 'bg-green-100 text-green-800',
+  second_class_upper: 'bg-blue-100 text-blue-800',
+  second_class_lower: 'bg-indigo-100 text-indigo-800',
+  third_class: 'bg-yellow-100 text-yellow-800',
+  pass: 'bg-orange-100 text-orange-800',
+  clear_stand: 'bg-gray-100 text-gray-800',
+  probation: 'bg-red-100 text-red-800',
+};
+
 const GRADE_COLORS: Record<string, string> = {
   A: 'text-green-600 bg-green-50',
   'B+': 'text-blue-600 bg-blue-50',
@@ -108,6 +128,11 @@ export const ResultViewer = () => {
                           <div className="text-sm text-gray-500">CGPA</div>
                           <div className="text-xl font-bold text-ink-900">{semester.cgpa.toFixed(2)}</div>
                         </div>
+                        {semester.degree_classification && (
+                          <span className={`px-3 py-1 text-xs font-semibold ${CLASSIFICATION_COLORS[semester.degree_classification] || 'bg-gray-100 text-gray-700'}`}>
+                            {CLASSIFICATION_LABELS[semester.degree_classification] || semester.degree_classification}
+                          </span>
+                        )}
                         <span className={`px-3 py-1 text-xs font-semibold ${STATUS_COLORS[semester.academic_status] || 'bg-gray-100 text-gray-700'}`}>
                           {STATUS_LABELS[semester.academic_status] || semester.academic_status}
                         </span>

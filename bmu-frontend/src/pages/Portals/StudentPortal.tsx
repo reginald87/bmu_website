@@ -34,7 +34,7 @@ interface DashboardData {
   amount_due: number;
   fee_structure: FeeStructure | null;
   upcoming_events: Array<{ id: number; title: string; event_date: string; location: string; event_type: string }>;
-  recent_results: Array<{ session: string; semester: string; level: string; gpa: number; cgpa: number; academic_status: string; is_published: boolean }>;
+  recent_results: Array<{ session: string; semester: string; level: string; gpa: number; cgpa: number; academic_status: string; degree_classification?: string; is_published: boolean }>;
   enrolled_courses: Array<{ id: number; course_code: string; course_title: string; credit_units: number; total_score: number | null; grade: string; attendance_percentage: number | null }>;
   links?: Array<{ title: string; description: string; link: string }>;
   notifications?: Array<{ title: string; message: string; date: string; type: string }>;
@@ -43,6 +43,7 @@ interface DashboardData {
 const defaultPortalLinks = [
   { title: 'Course Registration', description: 'Register courses for current semester', link: '/portals/student/course-registration' },
   { title: 'Results', description: 'View academic results and transcripts', link: '/portals/student/results' },
+  { title: 'Transcript', description: 'View and download academic transcript', link: '/portals/student/transcript' },
   { title: 'Progression', description: 'View academic progression status', link: '/portals/student/progression' },
   { title: 'Attendance', description: 'Scan QR code to mark attendance', link: '/portals/student/attendance' },
   { title: 'Fee Payment', description: 'Pay tuition and other fees', link: '/portals/student/fees' },
