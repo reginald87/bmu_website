@@ -1031,10 +1031,12 @@ class RemitaService:
             'Authorization': f'Bearer {cls.API_KEY}',
         }
 
-        # For test/fallback: generate a mock RRR
-        if settings.DEBUG or not cls.MERCHANT_ID:
-            rrr = f"RRR-TEST-{order_id[:20]}"
-            return {'status': 'success', 'rrr': rrr, 'order_id': order_id}
+        # For local development only: generate a mock RRR when not configured
+        if not cls.MERCHANT_ID:
+            if settings.DEBUG:
+                rrr = f"RRR-TEST-{order_id[:20]}"
+                return {'status': 'success', 'rrr': rrr, 'order_id': order_id, 'mock': True}
+            return {'status': 'failed', 'message': 'Remita is not configured', 'order_id': order_id}
 
         try:
             resp = requests.post(

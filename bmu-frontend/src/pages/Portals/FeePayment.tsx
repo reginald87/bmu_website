@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { CreditCard, DollarSign, CheckCircle, AlertCircle, Loader, Wallet } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
 import { apiClient, downloadStudentFeeReceipt } from '../../services/api';
@@ -48,6 +48,7 @@ interface FeePayment {
 
 export const FeePayment = () => {
   const { isAuthenticated, user } = useAuth();
+  const location = useLocation();
   const [feeStatus, setFeeStatus] = useState<FeeStatus | null>(null);
   const [payments, setPayments] = useState<FeePayment[]>([]);
   const [gateway, setGateway] = useState('paystack');
@@ -78,37 +79,6 @@ export const FeePayment = () => {
       .finally(() => setIsLoading(false));
   }, [session, semester, isAuthenticated, user?.role]);
 
-  const handlePay = async () => {
-    setPaying(true);
-    setMessage(null);
-    try {
-      const res = await apiClient.post('/auth/student/payment/initialize', {
-        fee_structure_id: structure?.id,
-        session,
-        semester,
-        gateway,
-        installment,
-      });
-      const data = res.data;
-      if (gateway === 'remita') {
-        setMessage({ type: 'success', text: `RRR generated: ${data.rrr}. Please complete payment via Remita.` });
-      } else {
-        if (data.authorization_url) {
-          window.location.href = data.authorization_url;
-        } else {
-          setMessage({ type: 'success', text: `Payment initialized (ref: ${data.order_id}). Verify after payment.` });
-        }
-      }
-      const fsRes = await apiClient.get(`/auth/student/fee-status?session=${session}&semester=${semester}`);
-      setFeeStatus(fsRes.data);
-    } catch (err) {
-      const e = err as { response?: { data?: { error?: string; detail?: string } } };
-      setMessage({ type: 'error', text: e.response?.data?.error || e.response?.data?.detail || 'Payment failed' });
-    } finally {
-      setPaying(false);
-    }
-  };
-
   const verifyPayment = async (ref: string) => {
     try {
       const res = await apiClient.post('/auth/student/payment/verify', {
@@ -132,6 +102,53 @@ export const FeePayment = () => {
     } catch (err) {
       const e = err as { response?: { data?: { error?: string } } };
       setMessage({ type: 'error', text: e.response?.data?.error || 'Verification failed' });
+    }
+  };
+
+
+  useEffect(() => {
+    if (!isAuthenticated || user?.role !== 'student') return;
+    const params = new URLSearchParams(location.search);
+    const ref = params.get('reference') || params.get('trxref');
+    if (!ref) return;
+    verifyPayment(ref).finally(() => {
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('reference');
+      clean.searchParams.delete('trxref');
+      window.history.replaceState({}, '', clean.toString());
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, user?.role, location.search]);
+
+  const handlePay = async () => {
+    setPaying(true);
+    setMessage(null);
+    try {
+      const res = await apiClient.post('/auth/student/payment/initialize', {
+        fee_structure_id: structure?.id,
+        session,
+        semester,
+        gateway,
+        installment,
+        redirect_url: window.location.href.split('?')[0],
+      });
+      const data = res.data;
+      if (gateway === 'remita') {
+        setMessage({ type: 'success', text: `RRR generated: ${data.rrr}. Please complete payment via Remita.` });
+      } else {
+        if (data.authorization_url) {
+          window.location.href = data.authorization_url;
+        } else {
+          setMessage({ type: 'success', text: `Payment initialized (ref: ${data.order_id}). Verify after payment.` });
+        }
+      }
+      const fsRes = await apiClient.get(`/auth/student/fee-status?session=${session}&semester=${semester}`);
+      setFeeStatus(fsRes.data);
+    } catch (err) {
+      const e = err as { response?: { data?: { error?: string; detail?: string } } };
+      setMessage({ type: 'error', text: e.response?.data?.error || e.response?.data?.detail || 'Payment failed' });
+    } finally {
+      setPaying(false);
     }
   };
 

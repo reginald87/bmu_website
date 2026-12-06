@@ -62,20 +62,52 @@ export const AlumniPortal = () => {
     }
   }, [isAuthenticated, user]);
 
+  useEffect(() => {
+    if (!isAuthenticated || user?.role !== 'alumni') return;
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get('reference') || params.get('trxref');
+    if (!ref) return;
+    apiClient.post('/auth/alumni/donate/verify', { reference: ref })
+      .then((res) => {
+        if (res.data?.error) setDonationMsg({ type: 'error', text: res.data.error });
+        else setDonationMsg({ type: 'success', text: `Donation verified. Reference: ${ref}` });
+      })
+      .catch((err: unknown) => {
+        const e = err as { response?: { data?: { error?: string; detail?: string } } };
+        setDonationMsg({ type: 'error', text: e?.response?.data?.error || e?.response?.data?.detail || 'Donation verification failed' });
+      })
+      .finally(() => {
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('reference');
+        clean.searchParams.delete('trxref');
+        window.history.replaceState({}, '', clean.toString());
+      });
+  }, [isAuthenticated, user?.role]);
+
   const handleDonate = async (e: React.FormEvent) => {
     e.preventDefault();
     setDonationMsg(null);
     setIsDonating(true);
     try {
-      const res = await apiClient.post('/auth/alumni/donate', {
+      const res = await apiClient.post('/auth/alumni/donate/initialize', {
         amount: Number(donationAmount),
         purpose: donationPurpose,
         is_anonymous: false,
+        redirect_url: window.location.href,
       });
       if (res.data?.error) {
         setDonationMsg({ type: 'error', text: res.data.error });
+        return;
+      }
+      if (res.data?.authorization_url && !res.data?.mock) {
+        window.location.href = res.data.authorization_url;
+        return;
+      }
+      const verify = await apiClient.post('/auth/alumni/donate/verify', { reference: res.data.reference });
+      if (verify.data?.error) {
+        setDonationMsg({ type: 'error', text: verify.data.error });
       } else {
-        setDonationMsg({ type: 'success', text: `${res.data?.message || 'Thank you!'} Reference: ${res.data?.reference || ''}` });
+        setDonationMsg({ type: 'success', text: `Thank you for your donation! Reference: ${res.data.reference}` });
         setDonationAmount('');
       }
     } catch (err: unknown) {

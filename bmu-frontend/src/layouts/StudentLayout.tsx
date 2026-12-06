@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import {
-  GraduationCap, Bell, User, LogOut, Menu, X,
+  GraduationCap, User, LogOut, Menu, X,
   LayoutDashboard, ClipboardList, BarChart3, TrendingUp,
-  ScanQrCode, Wallet, Home, ShieldCheck, UserCircle
+  ScanQrCode, Wallet, Home, ShieldCheck, UserCircle, FileText
 } from 'lucide-react';
 import { useAuth } from '../contexts/useAuth';
 
@@ -12,6 +12,7 @@ const navItems = [
   { label: 'Dashboard', icon: LayoutDashboard, link: '/portals/student' },
   { label: 'Course Registration', icon: ClipboardList, link: '/portals/student/course-registration' },
   { label: 'Results', icon: BarChart3, link: '/portals/student/results' },
+  { label: 'Transcript', icon: FileText, link: '/portals/student/transcript' },
   { label: 'Progression', icon: TrendingUp, link: '/portals/student/progression' },
   { label: 'Attendance', icon: ScanQrCode, link: '/portals/student/attendance' },
   { label: 'Fee Payment', icon: Wallet, link: '/portals/student/fees' },
@@ -94,10 +95,6 @@ export const StudentLayout = () => {
               </div>
             </div>
             <div className="flex items-center gap-2 sm:gap-4">
-              <button aria-label="Notifications" className="p-2 hover:bg-white/10 transition relative">
-                <Bell className="w-5 h-5" />
-                <span aria-hidden="true" className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full" />
-              </button>
               <button className="hidden sm:flex items-center gap-2 px-3 py-2 hover:bg-white/10 transition">
                 <User className="w-5 h-5" />
                 <span className="text-sm">{user?.full_name || user?.first_name}</span>

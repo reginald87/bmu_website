@@ -4944,7 +4944,9 @@ class CPDEnrollmentSchema(Schema):
     course_title: str = Field(..., alias="course.title")
     course_code: str = Field(..., alias="course.code")
     course_category: str = Field(..., alias="course.category")
+    course_slug: str = Field(..., alias="course.slug")
     course_thumbnail: Optional[str] = None
+    course_credit_hours: int = 0
     progress_percentage: int
     status: str
     status_display: str = Field(..., alias="get_status_display")
@@ -4955,6 +4957,10 @@ class CPDEnrollmentSchema(Schema):
     @staticmethod
     def resolve_course_thumbnail(obj):
         return obj.course.thumbnail.url if obj.course and obj.course.thumbnail else None
+
+    @staticmethod
+    def resolve_course_credit_hours(obj):
+        return obj.course.credit_hours or 0
 
     @staticmethod
     def resolve_enrolled_at(obj):
@@ -4977,6 +4983,9 @@ class StudentDashboardSchema(Schema):
     recent_results: List[StudentResultSchema] = []
     enrolled_courses: List[dict] = []
     cpd_enrollments: List[CPDEnrollmentSchema] = []
+    notifications: List[dict] = []
+    profile_summary: dict = {}
+    workflow: dict = {}
 
 
 @auth_router.get("/student/dashboard", response=StudentDashboardSchema)
@@ -4985,28 +4994,22 @@ def student_dashboard(request):
     if request.user.role != 'student':
         return StudentDashboardSchema()
 
-    from django.db.models import Sum
-    
-    # Results
+    from django.db.models import Sum, Count
+    from django.utils import timezone
+    from content.models import Event, Announcement
+    from portals.models import Registration, HostelAllocation
+
     results = StudentResult.objects.filter(student=request.user, is_published=True).order_by('-session', '-semester')
     current_result = results.first()
-    
-    # Fees
+
     payments = StudentFeePayment.objects.filter(student=request.user)
     total_paid = payments.filter(status='completed').aggregate(total=Sum('amount_paid'))['total'] or 0
     from portals.services import FeeService
-    amount_due = float(FeeService.total_outstanding(
-        request.user,
-        current_result.session if current_result else '2025/2026',
-        current_result.semester if current_result else 'First',
-    ))
-    fee_structure = FeeService.get_student_fee_structure(
-        request.user,
-        current_result.session if current_result else '2025/2026',
-        current_result.semester if current_result else 'First',
-    )
-    
-    # Enrolled courses
+    active_session = current_result.session if current_result else FeeService._latest_active_fee_session()
+    active_semester = current_result.semester if current_result else 'First'
+    amount_due = float(FeeService.total_outstanding(request.user, active_session, active_semester))
+    fee_structure = FeeService.get_student_fee_structure(request.user, active_session, active_semester)
+
     enrolled = []
     for sc in StudentCourse.objects.filter(student=request.user, session__isnull=False).select_related('course')[:20]:
         enrolled.append({
@@ -5018,15 +5021,73 @@ def student_dashboard(request):
             'grade': sc.grade,
             'attendance_percentage': float(sc.attendance_percentage) if sc.attendance_percentage else None,
         })
-    
-    # Upcoming events
-    from content.models import Event
-    from django.utils import timezone
+
     upcoming = Event.objects.filter(is_published=True, event_date__gte=timezone.now()).order_by('event_date')[:5]
-    
-    # CPD enrollments
     cpd_enrolls = CPDEnrollment.objects.filter(user=request.user).select_related('course')[:10]
-    
+
+    notifications = []
+    latest_reg = Registration.objects.filter(student=request.user).order_by('-created_at').first()
+    if latest_reg:
+        status_map = {
+            'draft': ('Course Registration Draft', f'Your {latest_reg.academic_year} {latest_reg.semester} registration is still in draft.', 'warning'),
+            'submitted': ('Registration Submitted', f'Your {latest_reg.academic_year} {latest_reg.semester} registration is awaiting approval.', 'info'),
+            'advisor_approved': ('Advisor Approved', f'Advisor has approved your {latest_reg.academic_year} registration.', 'info'),
+            'hod_approved': ('HOD Approved', f'HOD has approved your {latest_reg.academic_year} registration.', 'info'),
+            'dean_approved': ('Dean Approved', f'Dean has approved your {latest_reg.academic_year} registration.', 'success'),
+            'registered': ('Registration Completed', f'Your {latest_reg.academic_year} registration is complete.', 'success'),
+        }
+        if latest_reg.status in status_map:
+            title, message, ntype = status_map[latest_reg.status]
+            notifications.append({'title': title, 'message': message, 'date': timezone.localtime(latest_reg.updated_at).strftime('%b %d, %Y %H:%M'), 'type': ntype})
+    if amount_due > 0:
+        notifications.append({'title': 'Outstanding Fees', 'message': f'You have ₦{amount_due:,.2f} outstanding for {active_session} {active_semester}.', 'date': timezone.localtime(timezone.now()).strftime('%b %d, %Y %H:%M'), 'type': 'warning'})
+    pending_hostel = HostelAllocation.objects.filter(student=request.user, status__in=['pending', 'offered', 'accepted']).order_by('-requested_at').first()
+    if pending_hostel:
+        notifications.append({'title': 'Hostel Application', 'message': f'Hostel status: {pending_hostel.get_status_display()}.', 'date': timezone.localtime(pending_hostel.updated_at).strftime('%b %d, %Y %H:%M'), 'type': 'info'})
+    for ann in Announcement.objects.filter(is_published=True, audience__in=['all', 'students']).order_by('-published_at', '-created_at')[:3]:
+        dt = ann.published_at or ann.created_at
+        notifications.append({'title': ann.title, 'message': ann.message[:140], 'date': timezone.localtime(dt).strftime('%b %d, %Y %H:%M'), 'type': ann.priority if ann.priority in ('warning', 'success') else 'info'})
+    notifications = notifications[:6]
+
+    profile = getattr(request.user, 'student_profile', None)
+    profile_summary = {
+        'matric_number': getattr(profile, 'matric_number', '') or '',
+        'level': getattr(profile, 'current_level', None),
+        'semester': getattr(profile, 'current_semester', '') or '',
+        'program': request.user.program.title if request.user.program else '',
+        'department': request.user.department.name if request.user.department else '',
+    }
+
+    # Workflow summary for student dashboard
+    reg_status = latest_reg.status if latest_reg else 'not_started'
+    reg_label = dict(Registration.STATUS_CHOICES).get(reg_status, 'Not started') if latest_reg else 'Not started'
+    hostel_latest = HostelAllocation.objects.filter(student=request.user).order_by('-requested_at').first()
+    hostel_status = hostel_latest.status if hostel_latest else 'not_started'
+    hostel_label = hostel_latest.get_status_display() if hostel_latest else 'Not started'
+    clearance = None
+    try:
+        from portals.services import ClearanceService
+        clearance = ClearanceService.get_clearance_status(request.user, active_session, active_semester)
+    except Exception:
+        clearance = None
+    if clearance:
+        all_reqs = [clearance.get('fees_clear'), clearance.get('library_clear'), clearance.get('hostel_clear'), clearance.get('results_published'), clearance.get('no_disciplinary')]
+        if all(all_reqs):
+            clearance_status, clearance_label = 'cleared', 'Cleared'
+        elif any(r is False for r in all_reqs):
+            clearance_status, clearance_label = 'pending', 'Pending requirements'
+        else:
+            clearance_status, clearance_label = 'in_progress', 'In progress'
+    else:
+        clearance_status, clearance_label = 'unknown', 'Unavailable'
+    workflow = {
+        'registration': {'status': reg_status, 'label': reg_label, 'link': '/portals/student/course-registration', 'detail': f'{latest_reg.academic_year} {latest_reg.semester}' if latest_reg else 'Start registration'},
+        'fees': {'status': 'clear' if amount_due <= 0 else 'outstanding', 'label': 'Cleared' if amount_due <= 0 else 'Outstanding', 'link': '/portals/student/fees', 'detail': f'₦{amount_due:,.2f} due' if amount_due > 0 else f'{active_session} {active_semester}'},
+        'hostel': {'status': hostel_status, 'label': hostel_label, 'link': '/portals/student/hostel', 'detail': hostel_latest.hostel_name if hostel_latest and hostel_latest.hostel_name else 'Apply or track hostel'},
+        'clearance': {'status': clearance_status, 'label': clearance_label, 'link': '/portals/student/clearance', 'detail': f'{active_session} {active_semester}'},
+        'results': {'status': 'available' if current_result else 'none', 'label': 'Published' if current_result else 'No published result', 'link': '/portals/student/results', 'detail': f'{current_result.session} {current_result.semester}' if current_result else 'Awaiting publication'},
+    }
+
     return {
         'total_courses': len(enrolled),
         'current_gpa': float(current_result.gpa) if current_result else None,
@@ -5053,6 +5114,9 @@ def student_dashboard(request):
         } for r in results[:5]],
         'enrolled_courses': enrolled,
         'cpd_enrollments': [CPDEnrollmentSchema.from_orm(e) for e in cpd_enrolls],
+        'notifications': notifications,
+        'profile_summary': profile_summary,
+        'workflow': workflow,
     }
 
 
@@ -5669,42 +5733,116 @@ class DonationCreateSchema(Schema):
     purpose: Optional[str] = 'General Fund'
     category: Optional[str] = None
     is_anonymous: bool = False
+    redirect_url: Optional[str] = None
 
 
-@auth_router.post("/alumni/donate")
-def alumni_donate(request, data: DonationCreateSchema):
-    """Record an alumni donation (mock payment gateway in DEBUG)."""
+class DonationVerifySchema(Schema):
+    reference: str
+
+
+@auth_router.post("/alumni/donate/initialize")
+def alumni_donate_initialize(request, data: DonationCreateSchema):
+    """Initialize alumni donation payment via Paystack."""
     from accounts.alumni_models import AlumniProfile, AlumniDonation
-    import secrets
+    import secrets, requests as http_requests
+    from django.conf import settings
 
     if request.user.role != 'alumni':
         return {"error": "Only alumni can donate"}
-
     profile = AlumniProfile.objects.filter(user=request.user).first()
     if not profile:
         return {"error": "Alumni profile not found"}
-
     if data.amount <= 0:
         return {"error": "Enter a valid donation amount"}
 
     purpose = (data.purpose or '').strip() or 'General Fund'
-
+    reference = f"BMU-DON-{request.user.id}-{secrets.token_hex(6).upper()}"
     donation = AlumniDonation.objects.create(
         donor=profile,
         amount=data.amount,
         currency='NGN',
         purpose=purpose,
         is_anonymous=data.is_anonymous,
-        payment_method='card',
-        payment_reference=f'DON-{secrets.token_hex(4).upper()}',
+        payment_method='paystack',
+        payment_reference=reference,
     )
 
-    return {
-        "message": "Thank you for your donation!",
-        "donation_id": donation.id,
-        "amount": float(donation.amount),
-        "reference": donation.payment_reference,
+    paystack_secret = getattr(settings, 'PAYSTACK_SECRET_KEY', '')
+    if settings.PAYSTACK_TEST_MODE or not paystack_secret:
+        return {
+            "status": "initialized",
+            "donation_id": donation.id,
+            "reference": reference,
+            "amount": float(donation.amount),
+            "authorization_url": data.redirect_url or '',
+            "mock": True,
+            "message": "Donation initialized (test mode). Use verify to complete.",
+        }
+
+    payload = {
+        'email': request.user.email,
+        'amount': int(float(data.amount) * 100),
+        'reference': reference,
+        'callback_url': data.redirect_url or '',
+        'metadata': {'donation_id': donation.id, 'purpose': purpose, 'user_id': request.user.id},
     }
+    try:
+        resp = http_requests.post(
+            'https://api.paystack.co/transaction/initialize',
+            json=payload,
+            headers={'Authorization': f'Bearer {paystack_secret}', 'Content-Type': 'application/json'},
+            timeout=30,
+        )
+        body = resp.json()
+        if resp.status_code != 200 or not body.get('status'):
+            donation.delete()
+            return {"error": body.get('message') or "Payment gateway initialization failed"}
+        return {
+            "status": "initialized",
+            "donation_id": donation.id,
+            "reference": reference,
+            "amount": float(donation.amount),
+            "authorization_url": body.get('data', {}).get('authorization_url', ''),
+            "access_code": body.get('data', {}).get('access_code', ''),
+        }
+    except Exception as e:
+        donation.delete()
+        return {"error": str(e)}
+
+
+@auth_router.post("/alumni/donate/verify")
+def alumni_donate_verify(request, data: DonationVerifySchema):
+    """Verify alumni donation payment."""
+    from accounts.alumni_models import AlumniProfile, AlumniDonation
+    import requests as http_requests
+    from django.conf import settings
+
+    profile = AlumniProfile.objects.filter(user=request.user).first()
+    if not profile:
+        return {"error": "Alumni profile not found"}
+    donation = AlumniDonation.objects.filter(donor=profile, payment_reference=data.reference).first()
+    if not donation:
+        return {"error": "Donation not found"}
+
+    # In test mode/no gateway config, mark as verified for local/dev completion.
+    paystack_secret = getattr(settings, 'PAYSTACK_SECRET_KEY', '')
+    if settings.PAYSTACK_TEST_MODE or not paystack_secret:
+        return {"status": "success", "reference": data.reference, "donation_id": donation.id, "amount": float(donation.amount), "verified": True}
+
+    try:
+        resp = http_requests.get(
+            f"https://api.paystack.co/transaction/verify/{data.reference}",
+            headers={'Authorization': f'Bearer {paystack_secret}'},
+            timeout=30,
+        )
+        body = resp.json()
+        gw = body.get('data', {})
+        ok = body.get('status') and gw.get('status') == 'success' and int(gw.get('amount') or 0) == int(float(donation.amount) * 100)
+        if not ok:
+            return {"error": "Payment verification failed", "status": gw.get('status', 'failed')}
+        return {"status": "success", "reference": data.reference, "donation_id": donation.id, "amount": float(donation.amount), "verified": True}
+    except Exception as e:
+        return {"error": str(e)}
 
 
 @auth_router.get("/alumni/donations")
@@ -6449,6 +6587,27 @@ def cpd_enroll(request, data: CPDEnrollmentCreateSchema):
 def cpd_enrollments(request):
     """Get current user's CPD enrollments"""
     return CPDEnrollment.objects.filter(user=request.user).select_related('course').order_by('-enrolled_at')
+
+
+class CPDProgressSchema(Schema):
+    progress_percentage: int
+    status: str = 'in_progress'
+
+
+@auth_router.put("/cpd/enrollments/{enrollment_id}/progress", response=CPDEnrollmentSchema)
+def cpd_update_progress(request, enrollment_id: int, data: CPDProgressSchema):
+    """Update progress for a CPD enrollment"""
+    enrollment = get_object_or_404(CPDEnrollment, id=enrollment_id, user=request.user)
+    enrollment.progress_percentage = max(0, min(100, int(data.progress_percentage)))
+    enrollment.status = data.status or ('completed' if enrollment.progress_percentage >= 100 else 'in_progress')
+    if enrollment.progress_percentage >= 100:
+        enrollment.status = 'completed'
+        enrollment.completed_at = enrollment.completed_at or timezone.now()
+        enrollment.certificate_issued = True
+    elif enrollment.progress_percentage > 0 and enrollment.status == 'enrolled':
+        enrollment.status = 'in_progress'
+    enrollment.save(update_fields=['progress_percentage', 'status', 'completed_at', 'certificate_issued', 'updated_at'])
+    return enrollment
 
 
 # ============================================================================

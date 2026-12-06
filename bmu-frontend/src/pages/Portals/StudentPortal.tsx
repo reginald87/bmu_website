@@ -38,6 +38,9 @@ interface DashboardData {
   enrolled_courses: Array<{ id: number; course_code: string; course_title: string; credit_units: number; total_score: number | null; grade: string; attendance_percentage: number | null }>;
   links?: Array<{ title: string; description: string; link: string }>;
   notifications?: Array<{ title: string; message: string; date: string; type: string }>;
+  cpd_enrollments?: Array<{ id: number; course_title: string; status: string; progress_percentage: number; certificate_issued: boolean }>;
+  profile_summary?: { matric_number?: string; level?: number | null; semester?: string; program?: string; department?: string };
+  workflow?: Record<string, { status: string; label: string; link: string; detail: string }>;
 }
 
 const defaultPortalLinks = [
@@ -69,15 +72,19 @@ export const StudentPortal = () => {
         <div className="px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
           <div className="flex items-center gap-2">
             <span className="text-gray-500">Matric:</span>
-            <span className="font-semibold text-ink-900">{user?.email || 'N/A'}</span>
+            <span className="font-semibold text-ink-900">{dashboard?.profile_summary?.matric_number || user?.email || 'N/A'}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-gray-500">Level:</span>
-            <span className="font-semibold">{dashboard?.recent_results?.[0]?.level || '--'}</span>
+            <span className="font-semibold">{dashboard?.profile_summary?.level ? `${dashboard.profile_summary.level}L` : (dashboard?.recent_results?.[0]?.level || '--')}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-gray-500">Session:</span>
             <span className="font-semibold">{dashboard?.recent_results?.[0]?.session || '--'}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-gray-500">Program:</span>
+            <span className="font-semibold truncate max-w-[260px]">{dashboard?.profile_summary?.program || '--'}</span>
           </div>
         </div>
       </div>
@@ -195,6 +202,35 @@ export const StudentPortal = () => {
             </div>
           </div>
 
+          <div>
+            <h2 className="text-xl font-bold text-gray-900 mb-4">My Workflow</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[
+                { key: 'registration', title: 'Registration' },
+                { key: 'fees', title: 'Fees' },
+                { key: 'clearance', title: 'Clearance' },
+                { key: 'hostel', title: 'Hostel' },
+                { key: 'results', title: 'Results' },
+              ].map((item) => {
+                const w = dashboard?.workflow?.[item.key];
+                const tone = !w ? 'bg-gray-100 text-gray-700' :
+                  ['clear','cleared','registered','available','completed','success'].includes(w.status) ? 'bg-green-100 text-green-700' :
+                  ['outstanding','pending','draft','submitted','offered','accepted'].includes(w.status) ? 'bg-yellow-100 text-yellow-700' :
+                  'bg-blue-100 text-blue-700';
+                return (
+                  <Link key={item.key} to={w?.link || '/portals/student'} className="bg-white border border-gray-100 rounded p-4 hover:border-ink-900 transition">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-gray-500">{item.title}</p>
+                      <span className={`px-2 py-0.5 text-[11px] font-medium rounded ${tone}`}>{w?.label || 'Check status'}</span>
+                    </div>
+                    <p className="font-semibold text-gray-900 mt-2">{w?.detail || 'Open'}</p>
+                    <p className="text-xs text-gray-500 mt-2">Open {item.title.toLowerCase()}</p>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Upcoming Events */}
           <div>
             <h2 className="text-xl font-bold text-gray-900 mb-4">Upcoming Events</h2>
@@ -243,22 +279,7 @@ export const StudentPortal = () => {
                   <p className="text-xs text-gray-400 mt-2">{notification.date}</p>
                 </div>
               )) : (
-                <>
-                  {[
-                    { title: 'Course Registration Open', message: 'Registration for 2024/2025 second semester is now open', date: '2 hours ago', type: 'info' },
-                    { title: 'Exam Timetable Released', message: 'Second semester examination timetable is now available', date: '1 day ago', type: 'success' },
-                    { title: 'Fee Payment Reminder', message: 'Please complete your tuition payment before deadline', date: '3 days ago', type: 'warning' }
-                  ].map((notification, index) => (
-                    <div key={index} className="pb-4 border-b last:border-0 last:pb-0">
-                      <div className={`inline-block px-2 py-1 text-xs font-medium mb-2 ${ notification.type === 'success' ? 'bg-green-100 text-green-700' : notification.type === 'warning' ? 'bg-yellow-100 text-yellow-700' : 'bg-blue-100 text-blue-700' }`}>
-                        {notification.type.charAt(0).toUpperCase() + notification.type.slice(1)}
-                      </div>
-                      <h3 className="font-medium text-gray-900 text-sm">{notification.title}</h3>
-                      <p className="text-sm text-gray-500 mt-1">{notification.message}</p>
-                      <p className="text-xs text-gray-400 mt-2">{notification.date}</p>
-                    </div>
-                  ))}
-                </>
+                <p className="text-sm text-gray-500">No notifications right now.</p>
               )}
             </div>
           </div>
@@ -270,22 +291,10 @@ export const StudentPortal = () => {
               <h2 className="font-bold text-gray-900">Important Dates</h2>
             </div>
             <ul className="space-y-3 text-sm">
-              <li className="flex justify-between">
-                <span className="text-gray-600">Registration Deadline</span>
-                <span className="font-medium">Feb 28</span>
-              </li>
-              <li className="flex justify-between">
-                <span className="text-gray-600">Fee Payment</span>
-                <span className="font-medium">Mar 10</span>
-              </li>
-              <li className="flex justify-between">
-                <span className="text-gray-600">Exams Begin</span>
-                <span className="font-medium">Mar 15</span>
-              </li>
-              <li className="flex justify-between">
-                <span className="text-gray-600">Results Release</span>
-                <span className="font-medium">Apr 20</span>
-              </li>
+              <li className="flex justify-between"><span className="text-gray-600">Current Session</span><span className="font-medium">{dashboard?.recent_results?.[0]?.session || '--'}</span></li>
+              <li className="flex justify-between"><span className="text-gray-600">Semester</span><span className="font-medium">{dashboard?.recent_results?.[0]?.semester || dashboard?.profile_summary?.semester || '--'}</span></li>
+              <li className="flex justify-between"><span className="text-gray-600">Registration</span><span className="font-medium">{dashboard?.workflow?.registration?.label || 'Check portal'}</span></li>
+              <li className="flex justify-between"><span className="text-gray-600">Fees</span><span className="font-medium">{dashboard?.workflow?.fees?.label || '--'}</span></li>
             </ul>
           </div>
 
