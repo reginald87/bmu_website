@@ -2,9 +2,6 @@ import { Helmet } from 'react-helmet-async';
 import { motion } from 'framer-motion';
 import { 
   Globe,
-  Building,
-  Microscope,
-  GraduationCap,
   ArrowRight,
   Mail,
   Phone

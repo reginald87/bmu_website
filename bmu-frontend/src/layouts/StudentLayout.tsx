@@ -18,6 +18,7 @@ const navItems = [
   { label: 'Fee Payment', icon: Wallet, link: '/portals/student/fees' },
   { label: 'Hostel', icon: Home, link: '/portals/student/hostel' },
   { label: 'Clearance', icon: ShieldCheck, link: '/portals/student/clearance' },
+  { label: 'Graduation', icon: GraduationCap, link: '/portals/student/graduation' },
   { label: 'Profile', icon: UserCircle, link: '/portals/student/profile' },
 ];
 

@@ -684,7 +684,7 @@ export const Transfers = () => {
                 <button onClick={() => setShowInitiate(false)} className="px-4 py-2 border border-gray-300 text-sm hover:bg-gray-50 transition">Cancel</button>
                 <button
                   onClick={handleInitiate}
-                  disabled={isStudent && windowStatus && !windowStatus.transfer_window_open}
+                  disabled={Boolean(isStudent && windowStatus && !windowStatus.transfer_window_open)}
                   className="flex items-center gap-2 px-4 py-2 bg-ink-900 text-white text-sm font-medium hover:bg-ink-900/90 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Check className="w-4 h-4" /> Initiate

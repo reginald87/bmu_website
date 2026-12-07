@@ -2462,6 +2462,24 @@ export interface TranscriptData {
   total_semesters: number;
 }
 
+export interface TranscriptRequestRecord {
+  id: number;
+  purpose: string;
+  delivery_method: 'pickup' | 'email' | 'courier' | string;
+  destination_email: string;
+  destination_address: string;
+  copies: number;
+  notes: string;
+  status: 'pending' | 'processing' | 'ready' | 'delivered' | 'rejected' | 'cancelled' | string;
+  admin_notes: string;
+  payment_status?: 'unpaid' | 'pending' | 'paid' | 'waived' | string;
+  payment_reference?: string;
+  amount?: number | null;
+  attachment_url?: string;
+  requested_at: string;
+  updated_at: string;
+}
+
 export interface StudentResultSummary {
   id: number;
   student_id: number;
@@ -2542,6 +2560,49 @@ export const resultApi = {
     const res = await apiClient.get(`/auth/dean/student/transcript/${studentId}`);
     return res.data;
   },
+  getTranscriptRequests: async (): Promise<TranscriptRequestRecord[]> => {
+    const res = await apiClient.get('/auth/student/transcript/requests');
+    return res.data || [];
+  },
+  createTranscriptRequest: async (payload: {
+    purpose: string;
+    delivery_method: string;
+    destination_email?: string;
+    destination_address?: string;
+    copies: number;
+    notes?: string;
+    payment_reference?: string;
+  }): Promise<{ message?: string; error?: string; request?: TranscriptRequestRecord }> => {
+    const res = await apiClient.post('/auth/student/transcript/requests', payload);
+    return res.data;
+  },
+  uploadTranscriptRequestAttachment: async (id: number, file: File): Promise<{ message?: string; error?: string; request?: TranscriptRequestRecord }> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await apiClient.post(`/auth/student/transcript/requests/${id}/attachment`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+    return res.data;
+  },
+  getAdminTranscriptRequests: async (status?: string): Promise<Array<TranscriptRequestRecord & { student_name?: string; student_email?: string; student_matric?: string }>> => {
+    const res = await apiClient.get('/auth/admin/transcript-requests', { params: status ? { status } : undefined });
+    return res.data || [];
+  },
+  updateTranscriptRequestStatus: async (id: number, payload: { status: string; admin_notes?: string; payment_status?: string }): Promise<{ message?: string; error?: string; request?: TranscriptRequestRecord }> => {
+    const res = await apiClient.put(`/auth/admin/transcript-requests/${id}/status`, payload);
+    return res.data;
+  },
+  cancelTranscriptRequest: async (id: number): Promise<{ message?: string; error?: string; request?: TranscriptRequestRecord }> => {
+    const res = await apiClient.put(`/auth/student/transcript/requests/${id}/cancel`);
+    return res.data;
+  },
+  getStudentClearance: async (): Promise<any> => (await apiClient.get('/auth/student/clearance')).data,
+  createClearanceRequest: async (payload: { request_type: string; student_note?: string }): Promise<any> => (await apiClient.post('/auth/student/clearance/request', payload)).data,
+  getAdminClearanceRequests: async (status?: string, request_type?: string): Promise<any[]> => (await apiClient.get('/auth/admin/clearance-requests', { params: { status, request_type } })).data || [],
+  updateClearanceRequestStatus: async (id: number, payload: { status: string; admin_notes?: string }): Promise<any> => (await apiClient.put(`/auth/admin/clearance-requests/${id}/status`, payload)).data,
+  updateClearanceSignoff: async (id: number, payload: { office: string; status: string; notes?: string }): Promise<any> => (await apiClient.put(`/auth/admin/clearance-requests/${id}/signoff`, payload)).data,
+  getStudentGraduation: async (session?: string): Promise<any> => (await apiClient.get('/auth/student/graduation', { params: session ? { session } : undefined })).data,
+  applyStudentGraduation: async (payload: { session?: string; student_note?: string }): Promise<any> => (await apiClient.post('/auth/student/graduation/apply', payload)).data,
+  getAdminGraduationApplications: async (status?: string, session?: string): Promise<any[]> => (await apiClient.get('/auth/admin/graduation-applications', { params: { status, session } })).data || [],
+  updateGraduationApplicationStatus: async (id: number, payload: { status: string; admin_notes?: string }): Promise<any> => (await apiClient.put(`/auth/admin/graduation-applications/${id}/status`, payload)).data,
 };
 
 export interface PendingResult {

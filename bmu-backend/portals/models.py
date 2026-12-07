@@ -874,3 +874,144 @@ class HostelRule(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class TranscriptRequest(models.Model):
+    """Student request for official transcript/document processing."""
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('processing', 'Processing'),
+        ('ready', 'Ready'),
+        ('delivered', 'Delivered'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    DELIVERY_CHOICES = [
+        ('pickup', 'Pickup'),
+        ('email', 'Email'),
+        ('courier', 'Courier'),
+    ]
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                related_name='transcript_requests')
+    purpose = models.CharField(max_length=255)
+    delivery_method = models.CharField(max_length=20, choices=DELIVERY_CHOICES, default='pickup')
+    destination_email = models.EmailField(blank=True)
+    destination_address = models.TextField(blank=True)
+    copies = models.PositiveIntegerField(default=1)
+    notes = models.TextField(blank=True)
+
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    admin_notes = models.TextField(blank=True)
+    processed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                     null=True, blank=True, related_name='processed_transcript_requests')
+    payment_status = models.CharField(max_length=20, choices=[('unpaid','Unpaid'),('pending','Pending'),('paid','Paid'),('waived','Waived')], default='unpaid')
+    payment_reference = models.CharField(max_length=100, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    attachment = models.FileField(upload_to='transcripts/attachments/', null=True, blank=True)
+    requested_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-requested_at']
+        verbose_name = 'Transcript Request'
+        verbose_name_plural = 'Transcript Requests'
+
+    def __str__(self):
+        return f"{self.student.full_name} - {self.get_status_display()} ({self.requested_at:%Y-%m-%d})"
+
+class ClearanceRequest(models.Model):
+    TYPE_CHOICES = [
+        ('semester', 'Semester Clearance'),
+        ('final', 'Final/Exit Clearance'),
+    ]
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('in_review', 'In Review'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='clearance_requests')
+    request_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default='semester')
+    session = models.CharField(max_length=50)
+    semester = models.CharField(max_length=20, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    student_note = models.TextField(blank=True)
+    admin_notes = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_clearance_requests')
+    requested_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-requested_at']
+        verbose_name = 'Clearance Request'
+        verbose_name_plural = 'Clearance Requests'
+
+    def __str__(self):
+        return f"{self.student.full_name} - {self.get_request_type_display()} ({self.status})"
+
+
+class ClearanceSignoff(models.Model):
+    OFFICE_CHOICES = [
+        ('department', 'Department/HOD'),
+        ('bursary', 'Bursary'),
+        ('library', 'Library'),
+        ('hostel', 'Hostel'),
+        ('registry', 'Registry'),
+    ]
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    ]
+
+    request = models.ForeignKey(ClearanceRequest, on_delete=models.CASCADE, related_name='signoffs')
+    office = models.CharField(max_length=30, choices=OFFICE_CHOICES)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    notes = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='clearance_signoffs')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+        unique_together = ['request', 'office']
+        verbose_name = 'Clearance Signoff'
+        verbose_name_plural = 'Clearance Signoffs'
+
+    def __str__(self):
+        return f"{self.request_id} - {self.office} ({self.status})"
+
+
+class GraduationApplication(models.Model):
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='graduation_applications')
+    session = models.CharField(max_length=50)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    cgpa = models.DecimalField(max_digits=4, decimal_places=2, null=True, blank=True)
+    total_carryovers = models.PositiveIntegerField(default=0)
+    is_eligible = models.BooleanField(default=False)
+    student_note = models.TextField(blank=True)
+    admin_notes = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_graduation_applications')
+    requested_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-requested_at']
+        unique_together = ['student', 'session']
+        verbose_name = 'Graduation Application'
+        verbose_name_plural = 'Graduation Applications'
+
+    def __str__(self):
+        return f"{self.student.full_name} - {self.session} ({self.status})"

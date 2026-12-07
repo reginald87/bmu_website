@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Link, Navigate } from 'react-router-dom';
 import {
   DollarSign, CheckCircle, AlertCircle, ChevronRight,
-  Wallet, FileText, Shield, Download, Search, Loader2
+  Wallet, FileText, Shield, Search, Loader2
 } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
 import { apiClient } from '../../services/api';
@@ -113,9 +113,9 @@ export const BursaryDashboard = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[
             { title: 'Defaulter Report', desc: 'View and export fee defaulters', link: '/portals/admin/defaulter-report', icon: AlertCircle },
+            { title: 'Clearance Signoffs', desc: 'Review student clearance requests (Bursary)', link: '/portals/registrar', icon: CheckCircle },
             { title: 'Fee Structures', desc: 'Manage fee types and structures', link: '#', icon: FileText },
             { title: 'Payment Logs', desc: 'View all payment transactions', link: '#', icon: DollarSign },
-            { title: 'Financial Reports', desc: 'Revenue and collection reports', link: '#', icon: Download },
           ].map((item, i) => (
             <motion.div key={item.title} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}>
               <Link to={item.link} className="flex items-start gap-4 p-4 bg-white shadow-sm border border-gray-100 hover:border-ink-900 transition group">

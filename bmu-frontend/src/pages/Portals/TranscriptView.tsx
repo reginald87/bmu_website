@@ -4,10 +4,10 @@ import { motion } from 'framer-motion';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Printer, Download, Award, GraduationCap,
-  ChevronDown, ChevronUp, Loader2
+  ChevronDown, ChevronUp, Loader2, Send, FileText
 } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
-import { resultApi, type TranscriptData } from '../../services/api';
+import { resultApi, type TranscriptData, type TranscriptRequestRecord } from '../../services/api';
 import { toast } from 'react-toastify';
 
 const CLASSIFICATION_LABELS: Record<string, string> = {
@@ -54,6 +54,19 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
   const [transcript, setTranscript] = useState<TranscriptData | null>(null);
   const [loading, setLoading] = useState(true);
   const [expandedSemester, setExpandedSemester] = useState<string | null>(null);
+  const [requests, setRequests] = useState<TranscriptRequestRecord[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
+  const [uploadingId, setUploadingId] = useState<number | null>(null);
+  const [requestForm, setRequestForm] = useState({
+    purpose: '',
+    delivery_method: 'pickup',
+    destination_email: '',
+    destination_address: '',
+    copies: 1,
+    notes: '',
+    payment_reference: '',
+  });
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -83,6 +96,71 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
 
     loadTranscript();
   }, [isAuthenticated, role, actualStudentId, navigate]);
+
+  const loadRequests = async () => {
+    if (role !== 'student') return;
+    setRequestsLoading(true);
+    try {
+      const rows = await resultApi.getTranscriptRequests();
+      setRequests(Array.isArray(rows) ? rows : []);
+    } catch {
+      // keep transcript usable even if requests fail
+    } finally {
+      setRequestsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated && role === 'student') {
+      loadRequests();
+    }
+  }, [isAuthenticated, role]);
+
+  const handleRequestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!requestForm.purpose.trim()) { toast.error('Purpose is required'); return; }
+    if (requestForm.delivery_method === 'email' && !requestForm.destination_email.trim()) { toast.error('Destination email is required for email delivery'); return; }
+    if (requestForm.delivery_method === 'courier' && !requestForm.destination_address.trim()) { toast.error('Destination address is required for courier delivery'); return; }
+    setRequestSubmitting(true);
+    try {
+      const res = await resultApi.createTranscriptRequest({ ...requestForm, copies: Math.max(1, Math.min(10, Number(requestForm.copies) || 1)) });
+      if (res?.error) { toast.error(res.error); return; }
+      toast.success(res?.message || 'Transcript request submitted');
+      setRequestForm({ purpose: '', delivery_method: 'pickup', destination_email: '', destination_address: '', copies: 1, notes: '', payment_reference: '' });
+      await loadRequests();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to submit transcript request');
+    } finally {
+      setRequestSubmitting(false);
+    }
+  };
+
+  const handleAttachmentUpload = async (id: number, file?: File) => {
+    if (!file) return;
+    setUploadingId(id);
+    try {
+      const res = await resultApi.uploadTranscriptRequestAttachment(id, file);
+      if (res?.error) { toast.error(res.error); return; }
+      toast.success(res?.message || 'Attachment uploaded');
+      await loadRequests();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to upload attachment');
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const handleCancelRequest = async (id: number) => {
+    if (!window.confirm('Cancel this transcript request?')) return;
+    try {
+      const res = await resultApi.cancelTranscriptRequest(id);
+      if (res?.error) { toast.error(res.error); return; }
+      toast.success(res?.message || 'Transcript request cancelled');
+      await loadRequests();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to cancel transcript request');
+    }
+  };
 
   const handlePrint = () => {
     window.print();
@@ -227,6 +305,95 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
             </div>
           </div>
         </div>
+
+        {role === 'student' && (
+          <div className="bg-white border border-gray-100 shadow-sm p-6 mb-6 print:hidden">
+            <div className="flex items-center gap-2 mb-4">
+              <FileText className="w-5 h-5 text-gray-700" />
+              <h2 className="text-lg font-bold text-gray-900">Official Transcript Request</h2>
+            </div>
+            <p className="text-sm text-gray-500 mb-4">Request an official transcript for admissions, scholarship, NYSC, or employment processing.</p>
+            <form onSubmit={handleRequestSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="md:col-span-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Purpose *</label>
+                <input value={requestForm.purpose} onChange={(e) => setRequestForm(p => ({...p, purpose: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm" placeholder="e.g. Postgraduate application" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Delivery Method</label>
+                <select value={requestForm.delivery_method} onChange={(e) => setRequestForm(p => ({...p, delivery_method: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm bg-white">
+                  <option value="pickup">Pickup</option>
+                  <option value="email">Email</option>
+                  <option value="courier">Courier</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Copies</label>
+                <input type="number" min={1} max={10} value={requestForm.copies} onChange={(e) => setRequestForm(p => ({...p, copies: Number(e.target.value)}))} className="w-full px-3 py-2 border border-gray-200 text-sm" />
+              </div>
+              {requestForm.delivery_method === 'email' && (
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Destination Email *</label>
+                  <input type="email" value={requestForm.destination_email} onChange={(e) => setRequestForm(p => ({...p, destination_email: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm" />
+                </div>
+              )}
+              {requestForm.delivery_method === 'courier' && (
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Destination Address *</label>
+                  <textarea value={requestForm.destination_address} onChange={(e) => setRequestForm(p => ({...p, destination_address: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm" rows={3} />
+                </div>
+              )}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Payment Reference (optional)</label>
+                <input value={requestForm.payment_reference} onChange={(e) => setRequestForm(p => ({...p, payment_reference: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm" placeholder="e.g. RRR/Paystack ref" />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Notes (optional)</label>
+                <textarea value={requestForm.notes} onChange={(e) => setRequestForm(p => ({...p, notes: e.target.value}))} className="w-full px-3 py-2 border border-gray-200 text-sm" rows={2} />
+                <p className="text-xs text-gray-500 mt-1">After submitting, you can upload a payment/ID supporting document to the request.</p>
+              </div>
+              <div className="md:col-span-2 flex justify-end">
+                <button type="submit" disabled={requestSubmitting} className="inline-flex items-center gap-2 px-4 py-2 bg-ink-900 text-white text-sm font-medium hover:bg-ink-900/90 transition disabled:opacity-60">
+                  {requestSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Submit Request
+                </button>
+              </div>
+            </form>
+
+            <div className="mt-6 border-t pt-4">
+              <h3 className="text-sm font-bold text-gray-900 mb-3">My Requests</h3>
+              {requestsLoading ? (
+                <div className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading requests...</div>
+              ) : requests.length === 0 ? (
+                <p className="text-sm text-gray-500">No transcript requests yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {requests.map((r) => (
+                    <div key={r.id} className="border border-gray-100 p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-medium text-gray-900">{r.purpose} <span className="text-gray-400 font-normal">({r.copies} cop{r.copies === 1 ? 'y' : 'ies'})</span></div>
+                        <div className="text-xs text-gray-500">{r.delivery_method} • {new Date(r.requested_at).toLocaleString()}</div>
+                        {r.admin_notes && <div className="text-xs text-gray-600 mt-1">Admin note: {r.admin_notes}</div>}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap justify-end">
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded ${r.status === 'ready' || r.status === 'delivered' ? 'bg-green-100 text-green-700' : r.status === 'rejected' || r.status === 'cancelled' ? 'bg-red-100 text-red-700' : r.status === 'processing' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>{r.status}</span>
+                        <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded ${(r.payment_status === 'paid' || r.payment_status === 'waived') ? 'bg-green-100 text-green-700' : r.payment_status === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-700'}`}>pay: {r.payment_status || 'unpaid'}</span>
+                        {r.attachment_url && <a href={r.attachment_url} target="_blank" rel="noreferrer" className="px-2 py-1 text-xs border border-gray-200 text-gray-700 hover:bg-gray-50">Attachment</a>}
+                        {(r.status === 'pending' || r.status === 'processing') && (
+                          <label className="px-2 py-1 text-xs border border-ink-900/20 text-ink-900 hover:bg-gray-50 cursor-pointer">
+                            {uploadingId === r.id ? 'Uploading...' : 'Upload Doc'}
+                            <input type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value=''; handleAttachmentUpload(r.id, f); }} />
+                          </label>
+                        )}
+                        {r.status === 'pending' && (
+                          <button onClick={() => handleCancelRequest(r.id)} className="px-2 py-1 text-xs border border-red-200 text-red-700 hover:bg-red-50">Cancel</button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Semesters */}
         <div className="space-y-4 print:space-y-2">

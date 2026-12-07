@@ -1,24 +1,54 @@
 import { useState, useEffect, useRef } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Navigate } from 'react-router-dom';
-import { Camera, X, CheckCircle, AlertCircle } from 'lucide-react';
+import { Camera, X, CheckCircle, AlertCircle, BarChart3, Loader2 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { useAuth } from '../../contexts/useAuth';
 import { apiClient } from '../../services/api';
+
+interface AttendanceStat {
+  course_id: number;
+  course_code: string;
+  course_title: string;
+  total_sessions: number;
+  attended: number;
+  percentage: number;
+}
 
 export const QRAttendanceScanner = () => {
   const { isAuthenticated, user } = useAuth();
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [stats, setStats] = useState<AttendanceStat[]>([]);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [session, setSession] = useState('');
+  const [semester, setSemester] = useState('');
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const loadStats = async (s = session, sem = semester) => {
+    setStatsLoading(true);
+    try {
+      const params: Record<string, string> = {};
+      if (s.trim()) params.session = s.trim();
+      if (sem) params.semester = sem;
+      const res = await apiClient.get('/auth/student/attendance', { params });
+      setStats(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      setStats([]);
+    } finally {
+      setStatsLoading(false);
+    }
+  };
+
   useEffect(() => {
+    loadStats('', '');
     return () => {
       if (scannerRef.current) {
         scannerRef.current.stop().catch(() => {});
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const startScanning = async () => {
@@ -37,6 +67,7 @@ export const QRAttendanceScanner = () => {
           try {
             const res = await apiClient.post(`/auth/attendance/scan/${token}`);
             setResult({ success: true, message: res.data.message || 'Attendance recorded successfully!' });
+            loadStats();
           } catch (err) {
             const e = err as { response?: { data?: { error?: string; detail?: string } } };
             setResult({ success: false, message: e.response?.data?.error || e.response?.data?.detail || 'Failed to record attendance' });
@@ -108,6 +139,54 @@ export const QRAttendanceScanner = () => {
                 <li>• Wait for confirmation that attendance has been recorded</li>
                 <li>• You can scan multiple sessions in a day</li>
               </ul>
+            </div>
+          </div>
+
+          <div className="max-w-3xl mx-auto mt-6">
+            <div className="bg-white p-6 shadow-sm border border-gray-100">
+              <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-5 h-5 text-gray-700" />
+                  <h2 className="text-lg font-bold text-gray-900">My Attendance</h2>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input value={session} onChange={(e) => setSession(e.target.value)} placeholder="Session e.g. 2025/2026" className="px-3 py-2 border border-gray-200 text-sm w-44" />
+                  <select value={semester} onChange={(e) => setSemester(e.target.value)} className="px-3 py-2 border border-gray-200 text-sm bg-white">
+                    <option value="">Current semester</option>
+                    <option value="first">First</option>
+                    <option value="second">Second</option>
+                  </select>
+                  <button onClick={() => loadStats()} className="px-3 py-2 bg-ink-900 text-white text-sm font-medium hover:bg-ink-900/90">Load</button>
+                </div>
+              </div>
+              {statsLoading ? (
+                <div className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading attendance...</div>
+              ) : stats.length === 0 ? (
+                <p className="text-sm text-gray-500">No attendance records found for the selected session/semester.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b text-left text-gray-500">
+                        <th className="py-2 pr-3 font-medium">Course</th>
+                        <th className="py-2 pr-3 font-medium">Attended</th>
+                        <th className="py-2 pr-3 font-medium">Sessions</th>
+                        <th className="py-2 font-medium">%</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stats.map((s) => (
+                        <tr key={s.course_id} className="border-b last:border-0">
+                          <td className="py-2 pr-3"><div className="font-medium text-gray-900">{s.course_code}</div><div className="text-xs text-gray-500">{s.course_title}</div></td>
+                          <td className="py-2 pr-3 text-gray-700">{s.attended}</td>
+                          <td className="py-2 pr-3 text-gray-700">{s.total_sessions}</td>
+                          <td className="py-2"><span className={`inline-block px-2 py-0.5 text-xs font-semibold ${s.percentage >= 75 ? 'bg-green-100 text-green-700' : s.percentage >= 50 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>{s.percentage}%</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
       </div>

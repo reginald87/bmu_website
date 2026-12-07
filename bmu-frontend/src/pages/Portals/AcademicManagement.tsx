@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { academicApi } from '../../services/api';
-import type { ManagedCourse, ManagedProgram, CurriculumYearEntry, CurriculumCheck, ManagedDepartment } from '../../services/api';
+import type { ManagedCourse, ManagedProgram, CurriculumYearEntry, CurriculumCheck } from '../../services/api';
 import { useAuth } from '../../contexts/useAuth';
 
 type Tab = 'courses' | 'programs' | 'curriculum' | 'departments';
@@ -53,9 +53,6 @@ export const AcademicManagement = () => {
   const [coursePickerCore, setCoursePickerCore] = useState(true);
 
   // Departments state
-  const [departments, setDepartments] = useState<ManagedDepartment[]>([]);
-  const [editingPassMark, setEditingPassMark] = useState<number | null>(null);
-  const [passMarkValue, setPassMarkValue] = useState('');
 
   const isAdmin = user?.role === 'admin' || user?.role === 'staff';
 
@@ -96,20 +93,10 @@ export const AcademicManagement = () => {
     }
   }, []);
 
-  const loadDepartments = useCallback(async () => {
-    try {
-      const data = await academicApi.listDepartments();
-      setDepartments(data);
-    } catch {
-      toast.error('Failed to load departments');
-    }
-  }, []);
-
   useEffect(() => {
     loadCourses();
     loadPrograms();
-    loadDepartments();
-  }, [loadCourses, loadPrograms, loadDepartments]);
+  }, [loadCourses, loadPrograms]);
 
   useEffect(() => {
     if (selectedProgram) loadCurriculum(selectedProgram.id);
@@ -264,32 +251,6 @@ export const AcademicManagement = () => {
       if (selectedProgram) loadCurriculum(selectedProgram.id);
     } catch {
       toast.error('Failed to remove course');
-    }
-  };
-
-  // ── Department pass mark handlers ────────────────────────────
-  const startEditPassMark = (d: ManagedDepartment) => {
-    setEditingPassMark(d.id);
-    setPassMarkValue(String(d.pass_mark));
-  };
-
-  const handleSavePassMark = async (d: ManagedDepartment) => {
-    const val = parseFloat(passMarkValue);
-    if (isNaN(val) || val < 0 || val > 100) {
-      toast.error('Pass mark must be between 0 and 100');
-      return;
-    }
-    setSaving(true);
-    try {
-      await academicApi.updateDepartmentPassMark(d.id, val);
-      toast.success(`${d.name} pass mark updated to ${val}%`);
-      setEditingPassMark(null);
-      loadDepartments();
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      toast.error(msg || 'Failed to update pass mark');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -776,80 +737,6 @@ export const AcademicManagement = () => {
               </div>
             </div>
           </div>
-        )}
-      </div>
-    </>
-  );
-};
-            <div className="bg-white border border-gray-200 overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-gray-50 border-b">
-                  <tr>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600">Department</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600">Faculty / College</th>
-                    <th className="px-4 py-3 text-left font-medium text-gray-600">HOD</th>
-                    <th className="px-4 py-3 text-center font-medium text-gray-600">Students</th>
-                    <th className="px-4 py-3 text-center font-medium text-gray-600">Pass Mark</th>
-                    <th className="px-4 py-3 text-right font-medium text-gray-600">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {departments.map((d) => (
-                    <tr key={d.id}>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-gray-900">{d.name}</p>
-                        <p className="text-xs text-gray-500 font-mono">{d.code}</p>
-                      </td>
-                      <td className="px-4 py-3 text-gray-600 text-xs">{d.faculty_name || '—'}</td>
-                      <td className="px-4 py-3 text-gray-600 text-xs">{d.hod_name || '—'}</td>
-                      <td className="px-4 py-3 text-center text-gray-700">{d.student_count}</td>
-                      <td className="px-4 py-3 text-center">
-                        {editingPassMark === d.id ? (
-                          <div className="flex items-center justify-center gap-1">
-                            <input
-                              type="number"
-                              min="0"
-                              max="100"
-                              step="0.5"
-                              value={passMarkValue}
-                              onChange={(e) => setPassMarkValue(e.target.value)}
-                              className="w-16 px-2 py-1 border border-gray-300 text-sm text-center focus:outline-none focus:border-ink-900"
-                              autoFocus
-                            />
-                            <span className="text-xs text-gray-500">%</span>
-                            <button onClick={() => handleSavePassMark(d)} disabled={saving} className="p-1 text-green-600 hover:bg-green-50 transition" title="Save">
-                              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                            </button>
-                            <button onClick={() => setEditingPassMark(null)} className="p-1 text-gray-400 hover:bg-gray-100 transition" title="Cancel">
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <span className={`px-2 py-0.5 text-xs font-semibold ${d.pass_mark > 40 ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'}`}>
-                            {d.pass_mark}%
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {editingPassMark !== d.id && (
-                          <button onClick={() => startEditPassMark(d)} className="p-1.5 text-gray-500 hover:bg-gray-100 transition" title="Edit pass mark">
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                  {departments.length === 0 && (
-                    <tr><td colSpan={6} className="px-4 py-12 text-center text-gray-400">No departments in your scope</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-            <p className="text-xs text-gray-500 mt-3 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              Pass mark = minimum total score (%) to pass a course in that department. Scores below it are treated as fail/carryover and excluded from GPA, regardless of grade letter.
-            </p>
-          </motion.div>
         )}
       </div>
     </>

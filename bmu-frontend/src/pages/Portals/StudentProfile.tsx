@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { User, MapPin, Phone, Users, GraduationCap, Save, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { User, MapPin, Phone, Users, GraduationCap, Save, Loader2, AlertCircle, CheckCircle2, Upload } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
 import { apiClient } from '../../services/api';
 
@@ -41,6 +41,7 @@ export const StudentProfile = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
 
   useEffect(() => {
     apiClient.get('/auth/student/profile')
@@ -85,6 +86,39 @@ export const StudentProfile = () => {
     }
   };
 
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) { setMessage({ type: 'error', text: 'Image must be 3MB or less' }); e.target.value=''; return; }
+    const fd = new FormData();
+    fd.append('file', file);
+    setPhotoUploading(true);
+    setMessage(null);
+    try {
+      const res = await apiClient.post('/auth/student/profile/photo', fd);
+      if (res.data?.error) { setMessage({ type: 'error', text: res.data.error }); return; }
+      setData((prev) => prev ? { ...prev, user: { ...prev.user, profile_image: res.data?.profile_image || prev.user.profile_image } } : prev);
+      setMessage({ type: 'success', text: res.data?.message || 'Profile photo updated successfully' });
+    } catch (err: unknown) {
+      const ex = err as { response?: { data?: { error?: string; detail?: string } } };
+      setMessage({ type: 'error', text: ex?.response?.data?.error || ex?.response?.data?.detail || 'Failed to upload photo' });
+    } finally {
+      setPhotoUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const requiredChecks = [
+    !!(form.phone || data?.user?.phone),
+    !!(form.address || data?.user?.address),
+    !!(form.state_of_origin || data?.profile?.state_of_origin),
+    !!(form.nationality || data?.profile?.nationality),
+    !!(form.nok_full_name || data?.profile?.nok_full_name),
+    !!(form.nok_phone || data?.profile?.nok_phone),
+  ];
+  const completeness = Math.round((requiredChecks.filter(Boolean).length / requiredChecks.length) * 100);
+  const isProfileComplete = completeness === 100;
+
   const inputCls = 'w-full px-3 py-2.5 border border-gray-200 focus:ring-2 focus:ring-primary-600 focus:border-transparent outline-none transition text-sm';
   const labelCls = 'block text-sm font-medium text-gray-700 mb-1.5';
 
@@ -114,11 +148,21 @@ export const StudentProfile = () => {
           {/* Summary */}
           <div className="space-y-6">
             <div className="bg-white p-6 shadow-sm border border-gray-100 rounded">
-              <div className="w-20 h-20 bg-ink-900/10 flex items-center justify-center mb-4">
-                <User className="w-10 h-10 text-ink-900" />
+              <div className="w-20 h-20 bg-ink-900/10 flex items-center justify-center mb-4 overflow-hidden">
+                {data?.user?.profile_image ? <img src={data.user.profile_image} alt="Profile" className="w-full h-full object-cover" /> : <User className="w-10 h-10 text-ink-900" />}
               </div>
+              <label className="inline-flex items-center gap-2 px-3 py-2 border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50 cursor-pointer mb-4">
+                {photoUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                {photoUploading ? 'Uploading...' : 'Upload Photo'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoUpload} disabled={photoUploading} />
+              </label>
               <h2 className="font-bold text-lg text-gray-900">{data?.user?.full_name || user?.full_name}</h2>
               <p className="text-sm text-primary-600">{data?.user?.program || 'MBBS (Medicine & Surgery)'}</p>
+              <div className="mt-4">
+                <div className="flex items-center justify-between text-xs text-gray-500 mb-1"><span>Profile completeness</span><span className="font-medium text-gray-700">{completeness}%</span></div>
+                <div className="h-2 bg-gray-100 rounded"><div className={`h-2 rounded ${isProfileComplete ? 'bg-green-600' : 'bg-amber-500'}`} style={{ width: `${completeness}%` }} /></div>
+                <p className={`text-xs mt-2 ${isProfileComplete ? 'text-green-700' : 'text-amber-700'}`}>{isProfileComplete ? 'Profile is complete for registration workflows.' : 'Complete contact and next-of-kin details before course registration.'}</p>
+              </div>
               <div className="mt-4 space-y-2 text-sm text-gray-600">
                 <div className="flex items-center gap-2">
                   <GraduationCap className="w-4 h-4 text-gray-400" />

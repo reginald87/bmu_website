@@ -87,11 +87,9 @@ export const HostelManagement = () => {
   const [actionLoading, setActionLoading] = useState(false);
 
   // Forms
-  const [showHostelForm, setShowHostelForm] = useState(false);
   const [showRoomForm, setShowRoomForm] = useState<number | null>(null);
   const [showReservationForm, setShowReservationForm] = useState(false);
   const [showRuleForm, setShowRuleForm] = useState(false);
-  const [showManualAllocForm, setShowManualAllocForm] = useState(false);
 
   const [hostelForm, setHostelForm] = useState({ name: '', campus: '', gender: 'mixed', condition_notes: '' });
   const [roomForm, setRoomForm] = useState({ room_number: '', beds_count: 4 });
@@ -154,7 +152,7 @@ export const HostelManagement = () => {
         showMsg('error', res.data.error);
       } else {
         showMsg('success', 'Hostel created successfully');
-        setShowHostelForm(false);
+        
         setHostelForm({ name: '', campus: '', gender: 'mixed', condition_notes: '' });
         loadHostels();
       }
@@ -290,7 +288,7 @@ export const HostelManagement = () => {
         showMsg('error', res.data.error);
       } else {
         showMsg('success', 'Student allocated successfully');
-        setShowManualAllocForm(false);
+        
         setManualAllocForm({ student_id: '', bed_space_id: '', session: '' });
         loadAllocations();
         loadHostels();

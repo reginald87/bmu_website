@@ -5,7 +5,7 @@ import types, logging, re, json
 
 from core.throttle import ratelimit
 
-from ninja import NinjaAPI, Router, Schema, Field
+from ninja import NinjaAPI, Router, Schema, Field, File, UploadedFile
 from ninja.errors import HttpError
 from ninja.pagination import paginate
 from ninja_auth import JWTAuth
@@ -4986,6 +4986,7 @@ class StudentDashboardSchema(Schema):
     notifications: List[dict] = []
     profile_summary: dict = {}
     workflow: dict = {}
+    onboarding: dict = {}
 
 
 @auth_router.get("/student/dashboard", response=StudentDashboardSchema)
@@ -5080,12 +5081,50 @@ def student_dashboard(request):
             clearance_status, clearance_label = 'in_progress', 'In progress'
     else:
         clearance_status, clearance_label = 'unknown', 'Unavailable'
+    transcript_latest = TranscriptRequest.objects.filter(student=request.user).order_by('-requested_at').first() if 'TranscriptRequest' in globals() else None
+    try:
+        from portals.models import TranscriptRequest as _TR
+        transcript_latest = _TR.objects.filter(student=request.user).order_by('-requested_at').first()
+    except Exception:
+        transcript_latest = None
+    transcript_status = transcript_latest.status if transcript_latest else 'none'
+    transcript_label = transcript_latest.get_status_display() if transcript_latest else 'No request'
     workflow = {
         'registration': {'status': reg_status, 'label': reg_label, 'link': '/portals/student/course-registration', 'detail': f'{latest_reg.academic_year} {latest_reg.semester}' if latest_reg else 'Start registration'},
-        'fees': {'status': 'clear' if amount_due <= 0 else 'outstanding', 'label': 'Cleared' if amount_due <= 0 else 'Outstanding', 'link': '/portals/student/fees', 'detail': f'₦{amount_due:,.2f} due' if amount_due > 0 else f'{active_session} {active_semester}'},
+        'fees': {'status': 'clear' if amount_due <= 0 else 'outstanding', 'label': 'Cleared' if amount_due <= 0 else 'Outstanding', 'link': '/portals/student/fees', 'detail': f'?{amount_due:,.2f} due' if amount_due > 0 else f'{active_session} {active_semester}'},
         'hostel': {'status': hostel_status, 'label': hostel_label, 'link': '/portals/student/hostel', 'detail': hostel_latest.hostel_name if hostel_latest and hostel_latest.hostel_name else 'Apply or track hostel'},
         'clearance': {'status': clearance_status, 'label': clearance_label, 'link': '/portals/student/clearance', 'detail': f'{active_session} {active_semester}'},
         'results': {'status': 'available' if current_result else 'none', 'label': 'Published' if current_result else 'No published result', 'link': '/portals/student/results', 'detail': f'{current_result.session} {current_result.semester}' if current_result else 'Awaiting publication'},
+        'transcript': {'status': transcript_status, 'label': transcript_label, 'link': '/portals/student/transcript', 'detail': transcript_latest.purpose if transcript_latest else 'Request official transcript'},
+    }
+
+    # Entry/onboarding checklist (bridges admissions acceptance -> active student)
+    admission_app = None
+    try:
+        from admissions.models import Application as AdmissionApplication
+        admission_app = AdmissionApplication.objects.filter(applicant=request.user).order_by('-submitted_at', '-updated_at').first()
+    except Exception:
+        admission_app = None
+    profile_complete = bool(getattr(request.user, 'first_name', '') and getattr(request.user, 'last_name', '') and getattr(request.user, 'phone', '') and request.user.program_id and request.user.department_id and getattr(profile, 'current_level', None))
+    photo_ok = bool(getattr(request.user, 'profile_image', None) and getattr(request.user.profile_image, 'name', ''))
+    docs_ok = bool(getattr(admission_app, 'acceptance_fee_status', '') in ('completed', 'waived')) if admission_app else True
+    onboarding_steps = [
+        {'key': 'acceptance', 'label': 'Admission offer accepted', 'done': bool(getattr(admission_app, 'provisional_admission_accepted', False)) if admission_app else True, 'link': '/portals/applicant', 'detail': 'Offer accepted' if (not admission_app or admission_app.provisional_admission_accepted) else 'Accept offer in applicant portal'},
+        {'key': 'acceptance_fee', 'label': 'Acceptance fee settled', 'done': bool(getattr(admission_app, 'acceptance_fee_paid', lambda: True)()) if admission_app else True, 'link': '/portals/applicant', 'detail': 'Paid/waived' if (not admission_app or admission_app.acceptance_fee_paid()) else 'Pay acceptance fee'},
+        {'key': 'profile', 'label': 'Student profile completed', 'done': profile_complete, 'link': '/portals/student/profile', 'detail': 'Profile complete' if profile_complete else 'Complete profile details'},
+        {'key': 'photo', 'label': 'Profile photo uploaded', 'done': photo_ok, 'link': '/portals/student/profile', 'detail': 'Photo uploaded' if photo_ok else 'Upload passport photo'},
+        {'key': 'registration', 'label': 'Course registration started', 'done': reg_status in ('submitted','advisor_approved','hod_approved','dean_approved','registered'), 'link': '/portals/student/course-registration', 'detail': reg_label},
+        {'key': 'fees', 'label': 'School fees cleared', 'done': amount_due <= 0, 'link': '/portals/student/fees', 'detail': 'Cleared' if amount_due <= 0 else f'?{amount_due:,.2f} due'},
+    ]
+    done_count = sum(1 for s in onboarding_steps if s['done'])
+    onboarding = {
+        'is_new_student': bool(admission_app) or not bool(getattr(profile, 'matric_number', '')),
+        'completed_steps': done_count,
+        'total_steps': len(onboarding_steps),
+        'progress_percent': int((done_count / len(onboarding_steps)) * 100) if onboarding_steps else 100,
+        'matric_number': getattr(profile, 'matric_number', '') or '',
+        'matriculated': bool(getattr(profile, 'matriculated_at', None)) or bool(getattr(profile, 'matric_number', '')),
+        'steps': onboarding_steps,
     }
 
     return {
@@ -5117,6 +5156,7 @@ def student_dashboard(request):
         'notifications': notifications,
         'profile_summary': profile_summary,
         'workflow': workflow,
+        'onboarding': onboarding,
     }
 
 
@@ -6096,47 +6136,236 @@ def update_student_profile(request, data: StudentProfileUpdate):
 
     return {"message": "Profile updated successfully"}
 
+@auth_router.post("/student/profile/photo")
+def upload_student_profile_photo(request, file: UploadedFile = File(...)):
+    if request.user.role != 'student':
+        return {"error": "Only students can access this endpoint"}
+    allowed = {'image/jpeg', 'image/png', 'image/webp'}
+    ctype = (getattr(file, 'content_type', '') or '').lower()
+    if ctype and ctype not in allowed:
+        return {"error": "Only JPG, PNG, or WEBP images are allowed"}
+    if getattr(file, 'size', 0) and file.size > 3 * 1024 * 1024:
+        return {"error": "Image must be 3MB or less"}
+    request.user.profile_image = file
+    request.user.save(update_fields=['profile_image'])
+    return {
+        "message": "Profile photo updated successfully",
+        "profile_image": request.user.profile_image.url if request.user.profile_image else None,
+    }
 
-@auth_router.get("/student/clearance")
-def student_clearance(request):
-    """Compute the student's graduation/session clearance checklist from live data."""
+
+def _ensure_clearance_signoffs(clearance_request):
+    from portals.models import ClearanceSignoff
+    defaults = [
+        ('department', 'pending'),
+        ('bursary', 'pending'),
+        ('library', 'pending'),
+        ('hostel', 'pending'),
+        ('registry', 'pending'),
+    ]
+    for office, status in defaults:
+        ClearanceSignoff.objects.get_or_create(request=clearance_request, office=office, defaults={'status': status})
+    return list(clearance_request.signoffs.select_related('reviewed_by').all())
+
+
+def _sync_clearance_request_status(clearance_request):
+    signoffs = list(clearance_request.signoffs.all())
+    if not signoffs:
+        return clearance_request.status
+    statuses = {s.status for s in signoffs}
+    if 'rejected' in statuses:
+        new_status = 'rejected'
+    elif statuses == {'approved'}:
+        new_status = 'approved'
+    elif statuses.issubset({'pending'}):
+        new_status = 'pending'
+    else:
+        new_status = 'in_review'
+    if clearance_request.status != new_status:
+        clearance_request.status = new_status
+        clearance_request.save(update_fields=['status', 'updated_at'])
+    return new_status
+
+
+def _serialize_clearance_signoff(s):
+    return {
+        'office': s.office,
+        'office_label': s.get_office_display(),
+        'status': s.status,
+        'notes': s.notes or '',
+        'reviewed_by': getattr(getattr(s, 'reviewed_by', None), 'full_name', '') or getattr(getattr(s, 'reviewed_by', None), 'email', '') or '',
+        'reviewed_at': s.reviewed_at.isoformat() if s.reviewed_at else '',
+    }
+
+
+def _student_clearance_payload(user):
     from django.utils import timezone
     from portals.services import FeeService
     from accounts.models import StudentProfile
+    from portals.models import Registration, StudentResult, ClearanceRequest
+    from library.models import BookLoan
 
     now = timezone.now()
     academic_year = f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}"
     semester = 'first' if now.month < 9 else 'second'
-
-    profile = StudentProfile.objects.filter(user=request.user).first()
-    from portals.models import Registration, StudentResult
-    from library.models import BookLoan
-
-    reg = Registration.objects.filter(student=request.user, academic_year=academic_year, semester=semester).first()
-    results = StudentResult.objects.filter(student=request.user, is_published=True).exists()
-    fees_clear = FeeService.is_fee_clear(request.user, academic_year, semester)
-    active_loans = BookLoan.objects.filter(student=request.user, status__in=['borrowed', 'overdue']).exists()
-
+    profile = StudentProfile.objects.filter(user=user).first()
+    reg = Registration.objects.filter(student=user, academic_year=academic_year, semester=semester).first()
+    results = StudentResult.objects.filter(student=user, is_published=True).exists()
+    fees_clear = FeeService.is_fee_clear(user, academic_year, semester)
+    active_loans = BookLoan.objects.filter(student=user, status__in=['borrowed', 'overdue']).exists()
     def item(title, done, detail):
         return {'title': title, 'status': 'complete' if done else 'pending', 'detail': detail}
-
     items = [
-        item('Student Profile Completed', bool(profile and profile.matric_number),
-             f"Matric: {profile.matric_number if profile and profile.matric_number else 'Not set'}"),
+        item('Student Profile Completed', bool(profile and profile.matric_number), f"Matric: {profile.matric_number if profile and profile.matric_number else 'Not set'}"),
         item('Fees Cleared', fees_clear, f"{academic_year} {semester} semester"),
-        item('Course Registration', bool(reg and reg.status in ('submitted', 'advisor_approved', 'hod_approved', 'dean_approved', 'registered')),
-             f"{reg.get_status_display() if reg else 'No registration for current session'}"),
+        item('Course Registration', bool(reg and reg.status in ('submitted', 'advisor_approved', 'hod_approved', 'dean_approved', 'registered')), f"{reg.get_status_display() if reg else 'No registration for current session'}"),
         item('Results Published', results, 'At least one published result found'),
         item('Library Records Clear', not active_loans, 'No overdue or active book loans'),
     ]
-
+    reqs = ClearanceRequest.objects.filter(student=user).order_by('-requested_at')[:20]
+    out = []
+    for r in reqs:
+        signoffs = _ensure_clearance_signoffs(r)
+        _sync_clearance_request_status(r)
+        out.append({
+            'id': r.id, 'request_type': r.request_type, 'session': r.session, 'semester': r.semester,
+            'status': r.status, 'student_note': r.student_note or '', 'admin_notes': r.admin_notes or '',
+            'requested_at': r.requested_at.isoformat() if r.requested_at else '',
+            'signoffs': [_serialize_clearance_signoff(s) for s in signoffs],
+        })
     return {
-        'academic_year': academic_year,
-        'semester': semester,
-        'completed': sum(1 for i in items if i['status'] == 'complete'),
-        'total': len(items),
-        'items': items,
+        'academic_year': academic_year, 'semester': semester,
+        'completed': sum(1 for i in items if i['status'] == 'complete'), 'total': len(items),
+        'items': items, 'eligible': all(i['status'] == 'complete' for i in items),
+        'requests': out,
     }
+
+
+@auth_router.get("/student/clearance")
+def student_clearance(request):
+    if request.user.role != 'student':
+        return {"error": "Only students can access this endpoint"}
+    return _student_clearance_payload(request.user)
+
+
+class ClearanceRequestIn(Schema):
+    request_type: str = 'semester'
+    student_note: Optional[str] = None
+
+
+@auth_router.post("/student/clearance/request")
+def create_clearance_request(request, data: ClearanceRequestIn):
+    if request.user.role != 'student':
+        return {"error": "Only students can request clearance"}
+    from portals.models import ClearanceRequest
+    payload = _student_clearance_payload(request.user)
+    req_type = (data.request_type or 'semester').strip().lower()
+    if req_type not in ('semester', 'final'):
+        return {"error": "Invalid clearance request type"}
+    existing = ClearanceRequest.objects.filter(student=request.user, request_type=req_type, session=payload['academic_year'], semester=payload['semester'], status__in=['pending','in_review','approved']).first()
+    if existing:
+        return {"error": "A clearance request already exists for this period", "request_id": existing.id}
+    if not payload['eligible']:
+        return {"error": "Clearance requirements are not complete yet"}
+    obj = ClearanceRequest.objects.create(student=request.user, request_type=req_type, session=payload['academic_year'], semester=payload['semester'], status='pending', student_note=(data.student_note or '').strip())
+    _ensure_clearance_signoffs(obj)
+    _sync_clearance_request_status(obj)
+    return {"message": "Clearance request submitted", "id": obj.id}
+
+
+@auth_router.get('/admin/clearance-requests')
+def admin_clearance_requests(request, status: str = '', request_type: str = ''):
+    if request.user.role not in ('admin', 'staff', 'registrar', 'hod', 'bursary', 'dean', 'faculty'):
+        return []
+    from portals.models import ClearanceRequest
+    qs = ClearanceRequest.objects.select_related('student').prefetch_related('signoffs').all().order_by('-requested_at')
+    if status: qs = qs.filter(status=status)
+    if request_type: qs = qs.filter(request_type=request_type)
+    rows = []
+    for r in qs[:200]:
+        signoffs = _ensure_clearance_signoffs(r)
+        _sync_clearance_request_status(r)
+        rows.append({
+            'id': r.id, 'student_name': getattr(r.student,'full_name','') or getattr(r.student,'email',''),
+            'student_email': getattr(r.student,'email',''),
+            'student_matric': getattr(getattr(r.student,'student_profile',None),'matric_number',''),
+            'request_type': r.request_type, 'session': r.session, 'semester': r.semester, 'status': r.status,
+            'student_note': r.student_note or '', 'admin_notes': r.admin_notes or '',
+            'requested_at': r.requested_at.isoformat() if r.requested_at else '',
+            'signoffs': [_serialize_clearance_signoff(s) for s in signoffs],
+        })
+    return rows
+
+
+class ClearanceStatusUpdate(Schema):
+    status: str
+    admin_notes: Optional[str] = None
+
+
+class ClearanceSignoffUpdate(Schema):
+    office: str
+    status: str
+    notes: Optional[str] = None
+
+
+@auth_router.put('/admin/clearance-requests/{request_id}/status')
+def admin_update_clearance_request(request, request_id: int, data: ClearanceStatusUpdate):
+    if request.user.role not in ('admin', 'staff'):
+        return {'error': 'Access denied'}
+    from portals.models import ClearanceRequest
+    obj = ClearanceRequest.objects.filter(id=request_id).first()
+    if not obj: return {'error': 'Clearance request not found'}
+    new_status = (data.status or '').strip().lower()
+    if new_status not in ('pending','in_review','approved','rejected','cancelled'):
+        return {'error': 'Invalid status'}
+    obj.status = new_status
+    if data.admin_notes is not None: obj.admin_notes = (data.admin_notes or '').strip()
+    obj.reviewed_by = request.user
+    obj.save(update_fields=['status','admin_notes','reviewed_by','updated_at'])
+    return {'message': 'Clearance request updated'}
+
+
+@auth_router.put('/admin/clearance-requests/{request_id}/signoff')
+def admin_update_clearance_signoff(request, request_id: int, data: ClearanceSignoffUpdate):
+    role = request.user.role
+    allowed_roles = {'admin', 'staff', 'registrar', 'hod', 'bursary', 'dean', 'faculty'}
+    if role not in allowed_roles:
+        return {'error': 'Access denied'}
+    from portals.models import ClearanceRequest, ClearanceSignoff
+    from django.utils import timezone
+    obj = ClearanceRequest.objects.filter(id=request_id).first()
+    if not obj:
+        return {'error': 'Clearance request not found'}
+    office = (data.office or '').strip().lower()
+    status = (data.status or '').strip().lower()
+    valid_offices = {k for k, _ in ClearanceSignoff.OFFICE_CHOICES}
+    if office not in valid_offices:
+        return {'error': 'Invalid office'}
+    if status not in ('pending', 'approved', 'rejected'):
+        return {'error': 'Invalid signoff status'}
+
+    office_role_map = {
+        'department': {'admin','staff','registrar','hod','dean','faculty'},
+        'bursary': {'admin','staff','registrar','bursary'},
+        'library': {'admin','staff','registrar'},
+        'hostel': {'admin','staff','registrar','dean'},
+        'registry': {'admin','staff','registrar'},
+    }
+    if role not in office_role_map.get(office, set()):
+        return {'error': f'Role not allowed to sign off {office}'}
+
+    _ensure_clearance_signoffs(obj)
+    signoff = ClearanceSignoff.objects.filter(request=obj, office=office).first()
+    signoff.status = status
+    if data.notes is not None:
+        signoff.notes = (data.notes or '').strip()
+    signoff.reviewed_by = request.user
+    signoff.reviewed_at = timezone.now()
+    signoff.save(update_fields=['status', 'notes', 'reviewed_by', 'reviewed_at'])
+    _sync_clearance_request_status(obj)
+    obj.refresh_from_db()
+    signoffs = list(obj.signoffs.select_related('reviewed_by').all())
+    return {'message': 'Clearance signoff updated', 'status': obj.status, 'signoffs': [_serialize_clearance_signoff(s) for s in signoffs]}
 
 
 def _current_session():
@@ -8984,13 +9213,18 @@ def scan_attendance(request, token: str):
 
 
 @auth_router.get("/student/attendance")
-def student_attendance(request, session: str, semester: str):
+def student_attendance(request, session: str = '', semester: str = ''):
     """Get the student's attendance stats per course."""
     if request.user.role != 'student':
         return []
     from portals.models import AttendanceSession, AttendanceRecord
     from django.db.models import Count, Q
+    from django.utils import timezone
 
+    if not session or not semester:
+        now = timezone.now()
+        session = session or (f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}")
+        semester = semester or ('first' if now.month < 9 else 'second')
     semester = semester.capitalize()
 
     course_attendance = (AttendanceSession.objects.filter(
@@ -9137,11 +9371,254 @@ def generate_transcript(request, format: str = 'pdf'):
 
 
 # ═══════════════════════════════════════════════════════════════
+
+# ------------------------------------------------------------
+# Student transcript requests (official processing workflow)
+# ------------------------------------------------------------
+
+class TranscriptRequestIn(Schema):
+    purpose: str
+    delivery_method: str = 'pickup'
+    destination_email: Optional[str] = None
+    destination_address: Optional[str] = None
+    copies: int = 1
+    notes: Optional[str] = None
+    payment_reference: Optional[str] = None
+
+
+def _serialize_transcript_request(req) -> dict:
+    return {
+        'id': req.id,
+        'purpose': req.purpose,
+        'delivery_method': req.delivery_method,
+        'destination_email': req.destination_email or '',
+        'destination_address': req.destination_address or '',
+        'copies': req.copies,
+        'notes': req.notes or '',
+        'status': req.status,
+        'admin_notes': req.admin_notes or '',
+        'payment_status': getattr(req, 'payment_status', 'unpaid') or 'unpaid',
+        'payment_reference': getattr(req, 'payment_reference', '') or '',
+        'amount': float(req.amount) if getattr(req, 'amount', None) is not None else None,
+        'attachment_url': req.attachment.url if getattr(req, 'attachment', None) and req.attachment else '',
+        'requested_at': req.requested_at.isoformat() if req.requested_at else '',
+        'updated_at': req.updated_at.isoformat() if req.updated_at else '',
+    }
+
+
+@auth_router.get('/student/transcript/requests')
+def student_transcript_requests(request):
+    if request.user.role != 'student':
+        return []
+    from portals.models import TranscriptRequest
+    qs = TranscriptRequest.objects.filter(student=request.user).order_by('-requested_at')
+    return [_serialize_transcript_request(r) for r in qs]
+
+
+@auth_router.post('/student/transcript/requests')
+def create_transcript_request(request, data: TranscriptRequestIn):
+    if request.user.role != 'student':
+        return {'error': 'Only students can request transcripts'}
+    from portals.models import TranscriptRequest
+
+    delivery = (data.delivery_method or 'pickup').strip().lower()
+    if delivery not in {'pickup', 'email', 'courier'}:
+        return {'error': 'Invalid delivery method'}
+    purpose = (data.purpose or '').strip()
+    if not purpose:
+        return {'error': 'Purpose is required'}
+    copies = max(1, min(int(data.copies or 1), 10))
+    destination_email = (data.destination_email or '').strip()
+    destination_address = (data.destination_address or '').strip()
+    if delivery == 'email' and not destination_email:
+        return {'error': 'Destination email is required for email delivery'}
+    if delivery == 'courier' and not destination_address:
+        return {'error': 'Destination address is required for courier delivery'}
+
+    req = TranscriptRequest.objects.create(
+        student=request.user,
+        purpose=purpose,
+        delivery_method=delivery,
+        destination_email=destination_email,
+        destination_address=destination_address,
+        copies=copies,
+        notes=(data.notes or '').strip(),
+        payment_reference=(data.payment_reference or '').strip(),
+        payment_status='pending' if (data.payment_reference or '').strip() else 'unpaid',
+        status='pending',
+    )
+    return {'message': 'Transcript request submitted', 'request': _serialize_transcript_request(req)}
+
+
+@auth_router.post('/student/transcript/requests/{request_id}/attachment')
+def upload_transcript_request_attachment(request, request_id: int, file: UploadedFile = File(...)):
+    if request.user.role != 'student':
+        return {'error': 'Only students can upload transcript attachments'}
+    from portals.models import TranscriptRequest
+    req = TranscriptRequest.objects.filter(id=request_id, student=request.user).first()
+    if not req:
+        return {'error': 'Transcript request not found'}
+    if req.status not in ('pending', 'processing'):
+        return {'error': 'Cannot upload attachment for this request status'}
+    allowed = {'.pdf', '.jpg', '.jpeg', '.png'}
+    ext = os.path.splitext(getattr(file, 'name', '') or '')[1].lower()
+    if ext not in allowed:
+        return {'error': 'Only PDF/JPG/PNG files are allowed'}
+    if getattr(file, 'size', 0) > 5 * 1024 * 1024:
+        return {'error': 'File too large (max 5MB)'}
+    req.attachment = file
+    req.save(update_fields=['attachment', 'updated_at'])
+    return {'message': 'Attachment uploaded', 'request': _serialize_transcript_request(req)}
+
+@auth_router.put('/student/transcript/requests/{request_id}/cancel')
+def cancel_transcript_request(request, request_id: int):
+    if request.user.role != 'student':
+        return {'error': 'Only students can cancel transcript requests'}
+    from portals.models import TranscriptRequest
+    req = TranscriptRequest.objects.filter(id=request_id, student=request.user).first()
+    if not req:
+        return {'error': 'Transcript request not found'}
+    if req.status not in ('pending',):
+        return {'error': 'Only pending requests can be cancelled'}
+    req.status = 'cancelled'
+    req.save(update_fields=['status', 'updated_at'])
+    return {'message': 'Transcript request cancelled', 'request': _serialize_transcript_request(req)}
+
+
+
+class TranscriptRequestStatusUpdate(Schema):
+    status: str
+    admin_notes: Optional[str] = None
+    payment_status: Optional[str] = None
+
+
+@auth_router.get('/admin/transcript-requests')
+def admin_transcript_requests(request, status: str = ''):
+    if request.user.role not in ('admin', 'staff'):
+        return []
+    from portals.models import TranscriptRequest
+    qs = TranscriptRequest.objects.select_related('student').all().order_by('-requested_at')
+    if status:
+        qs = qs.filter(status=status)
+    rows = []
+    for r in qs:
+        item = _serialize_transcript_request(r)
+        item['student_name'] = getattr(r.student, 'full_name', '') or getattr(r.student, 'email', '')
+        item['student_email'] = getattr(r.student, 'email', '')
+        item['student_matric'] = getattr(getattr(r.student, 'student_profile', None), 'matric_number', '')
+        rows.append(item)
+    return rows
+
+
+@auth_router.put('/admin/transcript-requests/{request_id}/status')
+def admin_update_transcript_request_status(request, request_id: int, data: TranscriptRequestStatusUpdate):
+    if request.user.role not in ('admin', 'staff'):
+        return {'error': 'Access denied'}
+    from portals.models import TranscriptRequest
+    req = TranscriptRequest.objects.filter(id=request_id).first()
+    if not req:
+        return {'error': 'Transcript request not found'}
+    new_status = (data.status or '').strip().lower()
+    if new_status not in {'pending', 'processing', 'ready', 'delivered', 'rejected', 'cancelled'}:
+        return {'error': 'Invalid status'}
+    req.status = new_status
+    if data.admin_notes is not None:
+        req.admin_notes = (data.admin_notes or '').strip()
+    if data.payment_status:
+        ps = data.payment_status.strip().lower()
+        if ps not in {'unpaid','pending','paid','waived'}:
+            return {'error': 'Invalid payment status'}
+        req.payment_status = ps
+    req.processed_by = request.user
+    fields = ['status', 'admin_notes', 'processed_by', 'updated_at']
+    if data.payment_status:
+        fields.append('payment_status')
+    req.save(update_fields=fields)
+    return {'message': 'Transcript request updated', 'request': _serialize_transcript_request(req)}
+
 # PHASE 4: GRADUATION LIST & NYSC BATCH
 # ═══════════════════════════════════════════════════════════════
 
 MIN_GRADUATION_CGPA = Decimal('1.00')
 
+
+
+def _student_graduation_snapshot(student, session: str):
+    from portals.models import StudentResult, StudentCourse, GraduationApplication
+    from decimal import Decimal
+    results = StudentResult.objects.filter(student=student, is_published=True)
+    cgpa = results.aggregate(total=Sum('gpa'))['total'] or 0
+    cgpa_count = results.count()
+    cgpa_avg = Decimal(str(cgpa)) / Decimal(str(cgpa_count)) if cgpa_count > 0 else Decimal('0')
+    carryover_count = StudentCourse.objects.filter(student=student, is_published=True, grade__in=['F','E']).count()
+    total_published = StudentCourse.objects.filter(student=student, is_published=True).count()
+    is_eligible = cgpa_avg >= MIN_GRADUATION_CGPA and carryover_count == 0 and total_published > 0
+    app = GraduationApplication.objects.filter(student=student, session=session).order_by('-requested_at').first()
+    return {
+        'session': session, 'cgpa': float(cgpa_avg), 'carryovers': carryover_count,
+        'total_courses': total_published, 'is_eligible': is_eligible,
+        'application': ({'id': app.id, 'status': app.status, 'session': app.session, 'student_note': app.student_note or '', 'admin_notes': app.admin_notes or '', 'requested_at': app.requested_at.isoformat() if app.requested_at else ''} if app else None),
+    }
+
+
+@auth_router.get('/student/graduation')
+def student_graduation_status(request, session: str = ''):
+    if request.user.role != 'student':
+        return {'error': 'Only students can access this endpoint'}
+    session = session or _current_session()
+    return _student_graduation_snapshot(request.user, session)
+
+
+class GraduationApplyIn(Schema):
+    session: Optional[str] = None
+    student_note: Optional[str] = None
+
+
+@auth_router.post('/student/graduation/apply')
+def student_graduation_apply(request, data: GraduationApplyIn):
+    if request.user.role != 'student':
+        return {'error': 'Only students can apply for graduation'}
+    from portals.models import GraduationApplication
+    session = (data.session or _current_session()).strip()
+    snap = _student_graduation_snapshot(request.user, session)
+    existing = GraduationApplication.objects.filter(student=request.user, session=session).exclude(status='cancelled').first()
+    if existing:
+        return {'error': 'A graduation application already exists for this session', 'application': snap['application']}
+    app = GraduationApplication.objects.create(student=request.user, session=session, status='pending', cgpa=snap['cgpa'], total_carryovers=snap['carryovers'], is_eligible=snap['is_eligible'], student_note=(data.student_note or '').strip())
+    return {'message': 'Graduation application submitted', 'id': app.id}
+
+
+@auth_router.get('/admin/graduation-applications')
+def admin_graduation_applications(request, status: str = '', session: str = ''):
+    if request.user.role not in ('admin', 'staff'):
+        return []
+    from portals.models import GraduationApplication
+    qs = GraduationApplication.objects.select_related('student').all().order_by('-requested_at')
+    if status: qs = qs.filter(status=status)
+    if session: qs = qs.filter(session=session)
+    return [{'id': r.id, 'student_name': getattr(r.student,'full_name','') or getattr(r.student,'email',''), 'student_email': getattr(r.student,'email',''), 'student_matric': getattr(getattr(r.student,'student_profile',None),'matric_number',''), 'session': r.session, 'status': r.status, 'cgpa': float(r.cgpa) if r.cgpa is not None else None, 'carryovers': r.total_carryovers, 'is_eligible': r.is_eligible, 'student_note': r.student_note or '', 'admin_notes': r.admin_notes or '', 'requested_at': r.requested_at.isoformat() if r.requested_at else ''} for r in qs[:200]]
+
+
+class GraduationStatusUpdate(Schema):
+    status: str
+    admin_notes: Optional[str] = None
+
+
+@auth_router.put('/admin/graduation-applications/{app_id}/status')
+def admin_update_graduation_application(request, app_id: int, data: GraduationStatusUpdate):
+    if request.user.role not in ('admin', 'staff'):
+        return {'error': 'Access denied'}
+    from portals.models import GraduationApplication
+    obj = GraduationApplication.objects.filter(id=app_id).first()
+    if not obj: return {'error': 'Graduation application not found'}
+    new_status = (data.status or '').strip().lower()
+    if new_status not in ('pending','approved','rejected','cancelled'):
+        return {'error': 'Invalid status'}
+    obj.status = new_status
+    if data.admin_notes is not None: obj.admin_notes = (data.admin_notes or '').strip()
+    obj.reviewed_by = request.user
+    obj.save(update_fields=['status','admin_notes','reviewed_by','updated_at'])
+    return {'message': 'Graduation application updated'}
 
 @auth_router.get("/admin/graduation/eligibility")
 def graduation_eligibility(request, session: str):

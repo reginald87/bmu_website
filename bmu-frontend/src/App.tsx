@@ -143,6 +143,7 @@ const QRAttendanceScanner = lazyNamed('QRAttendanceScanner', () => import('./pag
 const FeePayment = lazyNamed('FeePayment', () => import('./pages/Portals/FeePayment'));
 const StudentProfile = lazyNamed('StudentProfile', () => import('./pages/Portals/StudentProfile'));
 const StudentClearance = lazyNamed('StudentClearance', () => import('./pages/Portals/StudentClearance'));
+const StudentGraduation = lazyNamed('StudentGraduation', () => import('./pages/Portals/StudentGraduation'));
 const StudentHostel = lazyNamed('StudentHostel', () => import('./pages/Portals/StudentHostel'));
 const DefaulterReport = lazyNamed('DefaulterReport', () => import('./pages/Portals/DefaulterReport'));
 const HostelManagement = lazyNamed('HostelManagement', () => import('./pages/Portals/HostelManagement'));
@@ -158,7 +159,6 @@ const VerifyEmail = lazyNamed('VerifyEmail', () => import('./components/auth/Ver
 const BursaryDashboard = lazyNamed('BursaryDashboard', () => import('./pages/Portals/BursaryDashboard'));
 const ResultSummaryPage = lazyNamed('ResultSummaryPage', () => import('./pages/Portals/ResultSummary'));
 const ResultArchive = lazyNamed('ResultArchive', () => import('./pages/Portals/ResultArchive'));
-const TranscriptView = lazyNamed('TranscriptView', () => import('./pages/Portals/TranscriptView'));
 const StudentTranscript = lazyNamed('StudentTranscript', () => import('./pages/Portals/TranscriptView'));
 const HodTranscript = lazyNamed('HodTranscript', () => import('./pages/Portals/TranscriptView'));
 const DeanTranscript = lazyNamed('DeanTranscript', () => import('./pages/Portals/TranscriptView'));
@@ -287,7 +287,7 @@ function App() {
                       <Route path="portals/cpd" element={<CPDPlatform />} />
                       <Route path="portals/senate/approve-results" element={<ProtectedRoute allowedRoles={['admin','staff']}><SenateApproval /></ProtectedRoute>} />
                       <Route path="portals/vc" element={<ProtectedRoute allowedRoles={['vc','admin','staff','faculty']}><VCDashboard /></ProtectedRoute>} />
-                      <Route path="portals/registrar" element={<ProtectedRoute allowedRoles={['registrar','admin','staff']}><RegistrarDashboard /></ProtectedRoute>} />
+                      <Route path="portals/registrar" element={<ProtectedRoute allowedRoles={['registrar','admin','staff','hod','bursary','dean','faculty']}><RegistrarDashboard /></ProtectedRoute>} />
                       <Route path="portals/bursary" element={<ProtectedRoute allowedRoles={['bursary','admin','staff']}><BursaryDashboard /></ProtectedRoute>} />
 
                       <Route path="alumni-portal" element={<ProtectedRoute allowedRoles={['alumni']}><AlumniPortal /></ProtectedRoute>} />
@@ -353,6 +353,7 @@ function App() {
                       <Route path="fees" element={<FeePayment />} />
                       <Route path="profile" element={<StudentProfile />} />
                       <Route path="clearance" element={<StudentClearance />} />
+                      <Route path="graduation" element={<StudentGraduation />} />
                       <Route path="hostel" element={<StudentHostel />} />
                       <Route path="transfers" element={<Transfers />} />
                     </Route>

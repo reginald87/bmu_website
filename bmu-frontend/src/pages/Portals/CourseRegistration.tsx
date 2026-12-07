@@ -8,7 +8,7 @@ import {
   Send, Download, Clock, Ban
 } from 'lucide-react';
 import { useAuth } from '../../contexts/useAuth';
-import { registrationApi, type AvailableCourse, type CurrentRegistration } from '../../services/api';
+import { apiClient, registrationApi, type AvailableCourse, type CurrentRegistration } from '../../services/api';
 
 
 const STATUS_COLORS: Record<string, string> = {
@@ -49,17 +49,24 @@ export const CourseRegistration = () => {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [semesterFilter, setSemesterFilter] = useState<'first' | 'second' | 'all'>('all');
+  const [profileComplete, setProfileComplete] = useState<boolean | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [courses, reg, allRegs] = await Promise.all([
+      const [courses, reg, allRegs, profileRes] = await Promise.all([
         registrationApi.getAvailableCourses(),
         registrationApi.getCurrent(),
         registrationApi.listAll(),
+        apiClient.get('/auth/student/profile').catch(() => null),
       ]);
       setAvailableCourses(courses);
       setRegistration(reg);
       setAllRegistrations(allRegs);
+      const p = (profileRes as { data?: any } | null)?.data;
+      if (p?.user) {
+        const ok = !!(p.user?.phone && p.user?.address && p.profile?.state_of_origin && p.profile?.nationality && p.profile?.nok_full_name && p.profile?.nok_phone);
+        setProfileComplete(ok);
+      }
     } catch {
       toast.error('Failed to load registration data');
     } finally {
@@ -88,7 +95,7 @@ export const CourseRegistration = () => {
   const maxUnits = registration?.max_credit_units ?? 24;
   const minUnits = registration?.min_credit_units ?? 0;
   const meetsMinLoad = minUnits === 0 || totalUnits >= minUnits;
-  const canSubmit = registration?.status === 'draft' && selectedCourses.length > 0 && meetsMinLoad;
+  const canSubmit = registration?.status === 'draft' && selectedCourses.length > 0 && meetsMinLoad && profileComplete !== false;
 
   const statusIndex = STEPS.findIndex((s) => s.key === registration?.status);
   const currentStepIndex = statusIndex >= 0 ? statusIndex : 0;
@@ -224,6 +231,15 @@ export const CourseRegistration = () => {
       </Helmet>
 
       <div>
+          {profileComplete === false && (
+            <div className="bg-amber-50 border border-amber-200 p-4 text-sm text-amber-800 flex items-start justify-between gap-3 mb-6">
+              <div>
+                <p className="font-medium">Complete your profile before registration.</p>
+                <p className="text-xs mt-1">Add contact and next-of-kin details so your records are complete.</p>
+              </div>
+              <a href="/portals/student/profile" className="px-3 py-2 bg-white border border-amber-300 text-amber-800 text-xs font-medium hover:bg-amber-100 whitespace-nowrap">Complete Profile</a>
+            </div>
+          )}
           {registration ? (
             <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="bg-white border border-gray-200 p-5 mb-6">
               <div className="flex flex-wrap items-center justify-between gap-4 mb-4">

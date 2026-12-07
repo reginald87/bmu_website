@@ -41,6 +41,7 @@ interface DashboardData {
   cpd_enrollments?: Array<{ id: number; course_title: string; status: string; progress_percentage: number; certificate_issued: boolean }>;
   profile_summary?: { matric_number?: string; level?: number | null; semester?: string; program?: string; department?: string };
   workflow?: Record<string, { status: string; label: string; link: string; detail: string }>;
+  onboarding?: { is_new_student?: boolean; completed_steps?: number; total_steps?: number; progress_percent?: number; matric_number?: string; matriculated?: boolean; steps?: Array<{ key: string; label: string; done: boolean; link: string; detail: string }> };
 }
 
 const defaultPortalLinks = [
@@ -52,6 +53,8 @@ const defaultPortalLinks = [
   { title: 'Fee Payment', description: 'Pay tuition and other fees', link: '/portals/student/fees' },
   { title: 'Hostel', description: 'Apply for accommodation', link: '/portals/student/hostel' },
   { title: 'Clearance', description: 'Complete semester clearance', link: '/portals/student/clearance' },
+  { title: 'Graduation / Exit', description: 'Apply for graduation and final exit', link: '/portals/student/graduation' },
+  { title: 'Admission Documents', description: 'View admission/acceptance documents', link: '/portals/applicant' },
   { title: 'Profile', description: 'Update personal information', link: '/portals/student/profile' }
 ];
 
@@ -114,6 +117,37 @@ export const StudentPortal = () => {
           </motion.div>
         ))}
       </div>
+
+      {/* Entry / Onboarding */}
+      {dashboard?.onboarding && (dashboard.onboarding.is_new_student || (dashboard.onboarding.progress_percent ?? 100) < 100) && (
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mb-8 bg-white shadow-sm border border-gray-100 rounded p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
+            <div>
+              <h2 className="text-xl font-bold text-gray-900">Entry / Onboarding</h2>
+              <p className="text-sm text-gray-500">Complete these steps to settle into the student portal.</p>
+            </div>
+            <div className="text-sm">
+              <span className="font-semibold text-ink-900">{dashboard.onboarding.completed_steps ?? 0}/{dashboard.onboarding.total_steps ?? 0}</span>
+              <span className="text-gray-500"> complete ({dashboard.onboarding.progress_percent ?? 0}%)</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {(dashboard.onboarding.steps || []).map((step) => (
+              <Link key={step.key} to={step.link} className="border border-gray-100 rounded p-3 hover:border-ink-900 transition">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-gray-900">{step.label}</p>
+                  <span className={`px-2 py-0.5 text-[11px] rounded ${step.done ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>{step.done ? 'Done' : 'Pending'}</span>
+                </div>
+                <p className="text-xs text-gray-500 mt-1">{step.detail}</p>
+              </Link>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-3 mt-4 text-xs text-gray-500">
+            {!dashboard.onboarding.matriculated && <p>Matriculation number is issued by Admissions/Registry when matriculation is completed.</p>}
+            <Link to="/portals/applicant" className="text-ink-900 font-medium hover:underline">Open admission documents/acceptance page</Link>
+          </div>
+        </motion.div>
+      )}
 
       {/* Fee Balance */}
       {dashboard && (dashboard.amount_due > 0 || dashboard.fee_structure) && (
@@ -203,14 +237,18 @@ export const StudentPortal = () => {
           </div>
 
           <div>
-            <h2 className="text-xl font-bold text-gray-900 mb-4">My Workflow</h2>
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <h2 className="text-xl font-bold text-gray-900">My Workflow</h2>
+              <Link to="/portals/student/transcript" className="px-3 py-2 bg-ink-900 text-white text-xs font-medium hover:bg-ink-900/90">Request Transcript</Link>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {[
-                { key: 'registration', title: 'Registration' },
+              {[ 
+                { key: 'registration', title: 'Course Registration' },
                 { key: 'fees', title: 'Fees' },
-                { key: 'clearance', title: 'Clearance' },
                 { key: 'hostel', title: 'Hostel' },
+                { key: 'clearance', title: 'Clearance' },
                 { key: 'results', title: 'Results' },
+                { key: 'transcript', title: 'Transcript Request' },
               ].map((item) => {
                 const w = dashboard?.workflow?.[item.key];
                 const tone = !w ? 'bg-gray-100 text-gray-700' :
