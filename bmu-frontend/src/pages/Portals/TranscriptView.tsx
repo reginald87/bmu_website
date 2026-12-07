@@ -58,6 +58,7 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
   const [requestsLoading, setRequestsLoading] = useState(false);
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [uploadingId, setUploadingId] = useState<number | null>(null);
+  const [payingId, setPayingId] = useState<number | null>(null);
   const [requestForm, setRequestForm] = useState({
     purpose: '',
     delivery_method: 'pickup',
@@ -116,6 +117,28 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
     }
   }, [isAuthenticated, role]);
 
+  useEffect(() => {
+    if (!isAuthenticated || role !== 'student') return;
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get('tr_reference') || params.get('reference');
+    const reqId = params.get('tr_request');
+    if (!ref || !reqId) return;
+    (async () => {
+      try {
+        const res = await resultApi.verifyTranscriptPayment(Number(reqId), { reference: ref, gateway: 'paystack' });
+        if (res?.status === 'paid') toast.success(res?.message || 'Transcript payment verified');
+        else if (res?.error) toast.error(res.error);
+      } catch (e: any) {
+        toast.error(e?.response?.data?.error || 'Failed to verify transcript payment');
+      } finally {
+        const url = new URL(window.location.href);
+        ['tr_reference','tr_request','reference'].forEach(k => url.searchParams.delete(k));
+        window.history.replaceState({}, '', url.toString());
+        await loadRequests();
+      }
+    })();
+  }, [isAuthenticated, role]);
+
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!requestForm.purpose.trim()) { toast.error('Purpose is required'); return; }
@@ -147,6 +170,29 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
       toast.error(err?.response?.data?.error || 'Failed to upload attachment');
     } finally {
       setUploadingId(null);
+    }
+  };
+
+  const handlePayTranscript = async (id: number) => {
+    setPayingId(id);
+    try {
+      const redirectUrl = `${window.location.origin}/portals/student/transcript?tr_request=${id}`;
+      const res = await resultApi.initializeTranscriptPayment(id, { gateway: 'paystack', redirect_url: redirectUrl });
+      if (res?.error) { toast.error(res.error); return; }
+      if (res?.authorization_url) {
+        window.location.href = res.authorization_url;
+        return;
+      }
+      if (res?.reference) {
+        const verify = await resultApi.verifyTranscriptPayment(id, { reference: res.reference, gateway: 'paystack' });
+        if (verify?.status === 'paid') toast.success(verify?.message || 'Transcript payment completed');
+        else if (verify?.error) toast.error(verify.error);
+        await loadRequests();
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to initialize transcript payment');
+    } finally {
+      setPayingId(null);
     }
   };
 
@@ -377,6 +423,9 @@ export const TranscriptView = ({ studentId, role = 'student' }: TranscriptViewPr
                         <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded ${r.status === 'ready' || r.status === 'delivered' ? 'bg-green-100 text-green-700' : r.status === 'rejected' || r.status === 'cancelled' ? 'bg-red-100 text-red-700' : r.status === 'processing' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>{r.status}</span>
                         <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded ${(r.payment_status === 'paid' || r.payment_status === 'waived') ? 'bg-green-100 text-green-700' : r.payment_status === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-700'}`}>pay: {r.payment_status || 'unpaid'}</span>
                         {r.attachment_url && <a href={r.attachment_url} target="_blank" rel="noreferrer" className="px-2 py-1 text-xs border border-gray-200 text-gray-700 hover:bg-gray-50">Attachment</a>}
+                        {(r.payment_status !== 'paid' && r.payment_status !== 'waived') && (
+                          <button disabled={payingId===r.id} onClick={() => handlePayTranscript(r.id)} className="px-2 py-1 text-xs border border-ink-900 text-ink-900 hover:bg-ink-900 hover:text-white disabled:opacity-60">{payingId===r.id ? 'Processing...' : 'Pay Now'}</button>
+                        )}
                         {(r.status === 'pending' || r.status === 'processing') && (
                           <label className="px-2 py-1 text-xs border border-ink-900/20 text-ink-900 hover:bg-gray-50 cursor-pointer">
                             {uploadingId === r.id ? 'Uploading...' : 'Upload Doc'}

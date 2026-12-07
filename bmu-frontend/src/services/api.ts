@@ -2582,6 +2582,14 @@ export const resultApi = {
     const res = await apiClient.post(`/auth/student/transcript/requests/${id}/attachment`, form, { headers: { 'Content-Type': 'multipart/form-data' } });
     return res.data;
   },
+  initializeTranscriptPayment: async (id: number, payload: { gateway?: string; redirect_url?: string } = {}): Promise<any> => {
+    const res = await apiClient.post(`/auth/student/transcript/requests/${id}/initialize-payment`, payload);
+    return res.data;
+  },
+  verifyTranscriptPayment: async (id: number, payload: { reference: string; gateway?: string }): Promise<any> => {
+    const res = await apiClient.post(`/auth/student/transcript/requests/${id}/verify-payment`, payload);
+    return res.data;
+  },
   getAdminTranscriptRequests: async (status?: string): Promise<Array<TranscriptRequestRecord & { student_name?: string; student_email?: string; student_matric?: string }>> => {
     const res = await apiClient.get('/auth/admin/transcript-requests', { params: status ? { status } : undefined });
     return res.data || [];

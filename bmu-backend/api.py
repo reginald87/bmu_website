@@ -5045,10 +5045,25 @@ def student_dashboard(request):
     pending_hostel = HostelAllocation.objects.filter(student=request.user, status__in=['pending', 'offered', 'accepted']).order_by('-requested_at').first()
     if pending_hostel:
         notifications.append({'title': 'Hostel Application', 'message': f'Hostel status: {pending_hostel.get_status_display()}.', 'date': timezone.localtime(pending_hostel.updated_at).strftime('%b %d, %Y %H:%M'), 'type': 'info'})
+    try:
+        from portals.models import TranscriptRequest as _TR, ClearanceRequest as _CR
+        latest_tr = _TR.objects.filter(student=request.user).order_by('-updated_at').first()
+        if latest_tr:
+            ntype = 'success' if latest_tr.status in ('ready','delivered') else ('warning' if latest_tr.status in ('rejected','cancelled') else 'info')
+            msg = f'Transcript request is {latest_tr.get_status_display().lower()}.'
+            if latest_tr.payment_status not in ('paid','waived'):
+                msg += f' Payment: {latest_tr.payment_status}.'
+            notifications.append({'title': 'Transcript Request', 'message': msg, 'date': timezone.localtime(latest_tr.updated_at).strftime('%b %d, %Y %H:%M'), 'type': ntype})
+        latest_cr = _CR.objects.filter(student=request.user).order_by('-updated_at').first()
+        if latest_cr:
+            ntype = 'success' if latest_cr.status == 'approved' else ('warning' if latest_cr.status in ('rejected','cancelled') else 'info')
+            notifications.append({'title': 'Clearance Request', 'message': f'{latest_cr.get_request_type_display()} is {latest_cr.get_status_display().lower()}.', 'date': timezone.localtime(latest_cr.updated_at).strftime('%b %d, %Y %H:%M'), 'type': ntype})
+    except Exception:
+        pass
     for ann in Announcement.objects.filter(is_published=True, audience__in=['all', 'students']).order_by('-published_at', '-created_at')[:3]:
         dt = ann.published_at or ann.created_at
         notifications.append({'title': ann.title, 'message': ann.message[:140], 'date': timezone.localtime(dt).strftime('%b %d, %Y %H:%M'), 'type': ann.priority if ann.priority in ('warning', 'success') else 'info'})
-    notifications = notifications[:6]
+    notifications = notifications[:8]
 
     profile = getattr(request.user, 'student_profile', None)
     profile_summary = {
@@ -9469,6 +9484,98 @@ def upload_transcript_request_attachment(request, request_id: int, file: Uploade
     req.attachment = file
     req.save(update_fields=['attachment', 'updated_at'])
     return {'message': 'Attachment uploaded', 'request': _serialize_transcript_request(req)}
+
+
+class TranscriptPaymentInitIn(Schema):
+    gateway: str = 'paystack'
+    redirect_url: Optional[str] = None
+
+
+@auth_router.post('/student/transcript/requests/{request_id}/initialize-payment')
+@ratelimit('transcript_pay_init', limit=10, window=60)
+def initialize_transcript_payment(request, request_id: int, data: TranscriptPaymentInitIn):
+    """Initialize transcript processing payment (Paystack/Remita)."""
+    if request.user.role != 'student':
+        return {'error': 'Only students can pay for transcript requests'}
+    from portals.models import TranscriptRequest
+    from portals.services import RemitaService
+    from decimal import Decimal
+    import secrets, requests as http_requests
+    req = TranscriptRequest.objects.filter(id=request_id, student=request.user).first()
+    if not req:
+        return {'error': 'Transcript request not found'}
+    if req.payment_status in ('paid', 'waived'):
+        return {'error': 'Transcript request is already paid/waived'}
+    amount = Decimal(str(req.amount)) if req.amount is not None else Decimal('10000.00') * max(1, int(req.copies or 1))
+    req.amount = amount
+    order_id = f"BMU-TR-{req.id}-{secrets.token_hex(4).upper()}"
+    req.payment_reference = order_id
+    req.payment_status = 'pending'
+    if (data.gateway or 'paystack').lower() == 'remita':
+        result = RemitaService.initialize_payment(request.user.full_name or request.user.email, request.user.email, amount, order_id)
+        req.save(update_fields=['amount','payment_reference','payment_status','updated_at'])
+        return {'payment_id': req.id, 'order_id': order_id, 'gateway': 'remita', 'rrr': result.get('rrr',''), 'amount': float(amount), 'request': _serialize_transcript_request(req)}
+    paystack_secret = getattr(settings, 'PAYSTACK_SECRET_KEY', '')
+    if settings.PAYSTACK_TEST_MODE or (settings.DEBUG and not paystack_secret):
+        req.save(update_fields=['amount','payment_reference','payment_status','updated_at'])
+        return {'payment_id': req.id, 'order_id': order_id, 'gateway': 'paystack', 'authorization_url': '', 'access_code': 'demo_access_code', 'reference': order_id, 'amount': float(amount), 'request': _serialize_transcript_request(req)}
+    if not paystack_secret:
+        return {'error': 'Paystack is not configured'}
+    headers = {'Authorization': f'Bearer {paystack_secret}', 'Content-Type': 'application/json'}
+    payload = {'email': request.user.email, 'amount': int(amount * 100), 'reference': order_id, 'callback_url': data.redirect_url or f"{settings.FRONTEND_URL.rstrip('/')}/portals/student/transcript?tr_reference={order_id}"}
+    resp = http_requests.post('https://api.paystack.co/transaction/initialize', json=payload, headers=headers, timeout=30)
+    body = resp.json()
+    if not body.get('status'):
+        return {'error': body.get('message') or 'Failed to initialize Paystack payment'}
+    req.save(update_fields=['amount','payment_reference','payment_status','updated_at'])
+    return {'payment_id': req.id, 'order_id': order_id, 'gateway': 'paystack', 'authorization_url': body.get('data', {}).get('authorization_url', ''), 'access_code': body.get('data', {}).get('access_code', ''), 'amount': float(amount), 'request': _serialize_transcript_request(req)}
+
+
+class TranscriptPaymentVerifyIn(Schema):
+    reference: str
+    gateway: str = 'paystack'
+
+
+@auth_router.post('/student/transcript/requests/{request_id}/verify-payment')
+@ratelimit('transcript_pay_verify', limit=20, window=60)
+def verify_transcript_payment(request, request_id: int, data: TranscriptPaymentVerifyIn):
+    if request.user.role != 'student':
+        return {'error': 'Only students can verify transcript payments'}
+    from portals.models import TranscriptRequest
+    from portals.services import RemitaService
+    import requests as http_requests
+    req = TranscriptRequest.objects.filter(id=request_id, student=request.user).first()
+    if not req:
+        return {'error': 'Transcript request not found'}
+    if req.payment_status in ('paid', 'waived'):
+        return {'status': 'paid', 'request': _serialize_transcript_request(req), 'message': 'Already verified'}
+    if req.payment_reference and data.reference != req.payment_reference:
+        return {'error': 'Payment reference mismatch'}
+    if (data.gateway or 'paystack').lower() == 'remita':
+        result = RemitaService.verify_payment(data.reference)
+        if result.get('status') == 'success':
+            req.payment_status = 'paid'
+            req.payment_reference = data.reference
+            req.save(update_fields=['payment_status','payment_reference','updated_at'])
+        return {'status': req.payment_status, 'request': _serialize_transcript_request(req), 'gateway_data': result}
+    paystack_secret = getattr(settings, 'PAYSTACK_SECRET_KEY', '')
+    if settings.PAYSTACK_TEST_MODE or (settings.DEBUG and not paystack_secret):
+        req.payment_status = 'paid'
+        req.payment_reference = data.reference
+        req.save(update_fields=['payment_status','payment_reference','updated_at'])
+        return {'status': 'paid', 'request': _serialize_transcript_request(req), 'message': 'Payment verified (demo mode)'}
+    if not paystack_secret:
+        return {'error': 'Paystack is not configured'}
+    resp = http_requests.get(f'https://api.paystack.co/transaction/verify/{data.reference}', headers={'Authorization': f'Bearer {paystack_secret}'}, timeout=30)
+    body = resp.json()
+    gw = body.get('data', {})
+    expected_kobo = int(float(req.amount or 0) * 100)
+    if body.get('status') and gw.get('status') == 'success' and int(gw.get('amount') or 0) == expected_kobo:
+        req.payment_status = 'paid'
+        req.payment_reference = data.reference
+        req.save(update_fields=['payment_status','payment_reference','updated_at'])
+        return {'status': 'paid', 'request': _serialize_transcript_request(req)}
+    return {'status': req.payment_status, 'error': 'Payment not verified', 'gateway_data': gw}
 
 @auth_router.put('/student/transcript/requests/{request_id}/cancel')
 def cancel_transcript_request(request, request_id: int):
