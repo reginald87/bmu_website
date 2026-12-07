@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { ShieldCheck, CheckCircle2, XCircle, Loader2, Send } from 'lucide-react';
+import { ShieldCheck, CheckCircle2, XCircle, Loader2, Send, Printer } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/useAuth';
 import { resultApi } from '../../services/api';
 import { toast } from 'react-toastify';
@@ -84,8 +85,9 @@ export const StudentClearance = () => {
                     <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded ${r.status==='approved'?'bg-green-100 text-green-700':r.status==='rejected'||r.status==='cancelled'?'bg-red-100 text-red-700':r.status==='in_review'?'bg-blue-100 text-blue-700':'bg-amber-100 text-amber-700'}`}>{r.status.replace('_',' ')}</span>
                   </div>
                   {r.signoffs?.length ? <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">{r.signoffs.map(s => (
-                    <div key={s.office} className="text-xs border border-gray-100 p-2 flex items-center justify-between gap-2"><span className="text-gray-700">{s.office_label}</span><span className={`px-2 py-0.5 rounded ${s.status==='approved'?'bg-green-100 text-green-700':s.status==='rejected'?'bg-red-100 text-red-700':'bg-amber-100 text-amber-700'}`}>{s.status}</span></div>
+                    <div key={s.office} className="text-xs border border-gray-100 p-2 flex items-center justify-between gap-2"><span className="text-gray-700">{s.office_label}</span><div className="flex items-center gap-2"><span className={`px-2 py-0.5 rounded ${s.status==='approved'?'bg-green-100 text-green-700':s.status==='rejected'?'bg-red-100 text-red-700':'bg-amber-100 text-amber-700'}`}>{s.status}</span><Link to={`/portals/student/clearance/print?request=${r.id}&office=${s.office}`} className="text-ink-900 underline">Print</Link></div></div>
                   ))}</div> : null}
+                  <div className="mt-3"><Link to={`/portals/student/clearance/print?request=${r.id}`} className="inline-flex items-center gap-1 text-xs text-primary-700 hover:underline"><Printer className="w-3 h-3" />Print full clearance form</Link></div>
                 </div>
               ))}</div> : <p className="text-sm text-gray-500">No clearance requests yet.</p>}
             </div>

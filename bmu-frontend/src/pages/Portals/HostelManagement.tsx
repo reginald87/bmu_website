@@ -47,6 +47,7 @@ interface Allocation {
   allocated_at: string | null;
   student_id?: number;
   student_name?: string;
+  student_email?: string;
   matric_number?: string;
 }
 
@@ -85,6 +86,8 @@ export const HostelManagement = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [allocationQuery, setAllocationQuery] = useState('');
+  const [allocationStatus, setAllocationStatus] = useState('all');
 
   // Forms
   const [showRoomForm, setShowRoomForm] = useState<number | null>(null);
@@ -114,6 +117,16 @@ export const HostelManagement = () => {
       .then(res => setAllocations(res.data || []))
       .catch(() => {});
   }, [canManage]);
+
+  const filteredAllocations = allocations.filter(a => {
+    const q = allocationQuery.trim().toLowerCase();
+    const matchesQuery = !q || [a.student_name, a.matric_number, a.student_email, a.hostel_name, a.room_number, a.bed_space]
+      .some(v => String(v || '').toLowerCase().includes(q));
+    const matchesStatus = allocationStatus === 'all' || a.status === allocationStatus || (allocationStatus === 'unpaid' && a.payment_status !== 'paid') || (allocationStatus === 'paid' && a.payment_status === 'paid');
+    return matchesQuery && matchesStatus;
+  });
+  const pendingCount = allocations.filter(a => a.status === 'pending' || a.status === 'offered' || a.status === 'accepted').length;
+  const unpaidCount = allocations.filter(a => a.payment_status !== 'paid' && ['offered','accepted','allocated'].includes(a.status)).length;
 
   const loadReservations = useCallback(() => {
     if (!canManage) return;
@@ -510,11 +523,31 @@ export const HostelManagement = () => {
           {/* ── Allocations Tab ── */}
           {activeTab === 'allocations' && (
             <div className="bg-white border border-gray-100 shadow-sm rounded overflow-hidden">
-              <div className="p-4 border-b border-gray-100 flex items-center justify-between">
-                <h3 className="font-bold text-gray-900">All Allocations</h3>
-                <button onClick={loadAllocations} className="text-sm text-primary-600 hover:underline flex items-center gap-1">
-                  <RefreshCw className="w-3 h-3" /> Refresh
-                </button>
+              <div className="p-4 border-b border-gray-100 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-gray-900">Allocations (Transparent View)</h3>
+                    <p className="text-xs text-gray-500">Track who is assigned, payment state, and pending actions. {pendingCount} pending/offered • {unpaidCount} unpaid.</p>
+                  </div>
+                  <button onClick={loadAllocations} className="text-sm text-primary-600 hover:underline flex items-center gap-1">
+                    <RefreshCw className="w-3 h-3" /> Refresh
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <input value={allocationQuery} onChange={e => setAllocationQuery(e.target.value)} placeholder="Search student, matric, room..." className="px-3 py-2 border border-gray-200 text-sm outline-none focus:ring-2 focus:ring-primary-600" />
+                  <select value={allocationStatus} onChange={e => setAllocationStatus(e.target.value)} className="px-3 py-2 border border-gray-200 text-sm bg-white">
+                    <option value="all">All statuses</option>
+                    <option value="pending">Pending</option>
+                    <option value="offered">Offered</option>
+                    <option value="accepted">Accepted</option>
+                    <option value="allocated">Allocated</option>
+                    <option value="unpaid">Unpaid</option>
+                    <option value="paid">Paid</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="expired">Expired</option>
+                  </select>
+                  <div className="text-xs text-gray-500 flex items-center">Showing {filteredAllocations.length} of {allocations.length}</div>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -530,11 +563,11 @@ export const HostelManagement = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {allocations.map(a => (
+                    {filteredAllocations.map(a => (
                       <tr key={a.id} className="border-b hover:bg-gray-50">
                         <td className="px-4 py-3">
                           <div className="font-medium text-gray-900">{a.student_name || `Student #${a.student_id}`}</div>
-                          <div className="text-xs text-gray-500">{a.matric_number || ''}</div>
+                          <div className="text-xs text-gray-500">{a.matric_number || a.student_email || ''}</div>
                         </td>
                         <td className="px-4 py-3 text-gray-700">{a.hostel_name}</td>
                         <td className="px-4 py-3 text-gray-700">{a.room_number} · {a.bed_space}</td>
@@ -556,10 +589,10 @@ export const HostelManagement = () => {
                         </td>
                       </tr>
                     ))}
-                    {allocations.length === 0 && (
+                    {filteredAllocations.length === 0 && (
                       <tr>
                         <td colSpan={7} className="px-4 py-10 text-center text-gray-400">
-                          No allocations found for this session.
+                          No allocations match the current filters.
                         </td>
                       </tr>
                     )}
@@ -970,7 +1003,7 @@ export const HostelManagement = () => {
                   Manual Allocation
                 </h3>
                 <p className="text-xs text-gray-500 mb-4">
-                  Manually assign a student to a bed space (e.g., for reserved rooms or special directives).
+                  Manually assign a student to a bed space (e.g., for reserved rooms or special directives). Use Student ID from Admin Users and Bed Space ID from room setup records.
                 </p>
                 {isAdmin ? (
                   <form onSubmit={handleManualAllocate} className="space-y-4">

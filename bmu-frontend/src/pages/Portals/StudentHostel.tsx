@@ -296,6 +296,13 @@ export const StudentHostel = () => {
                       </span>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-3 text-sm">
+                      <div className="p-3 border border-gray-100"><div className="text-xs text-gray-500">Payment</div><div className={`font-medium ${allocation.payment_status === 'paid' ? 'text-green-700' : 'text-amber-700'}`}>{allocation.payment_status === 'paid' ? 'Paid' : 'Unpaid'}</div></div>
+                      <div className="p-3 border border-gray-100"><div className="text-xs text-gray-500">Requested</div><div className="font-medium text-gray-800">{allocation.requested_at ? new Date(allocation.requested_at).toLocaleDateString('en-NG') : '-'}</div></div>
+                      <div className="p-3 border border-gray-100"><div className="text-xs text-gray-500">Allocated</div><div className="font-medium text-gray-800">{allocation.allocated_at ? new Date(allocation.allocated_at).toLocaleDateString('en-NG') : 'Not yet'}</div></div>
+                      <div className="p-3 border border-gray-100"><div className="text-xs text-gray-500">Next Step</div><div className="font-medium text-gray-800">{allocation.status === 'pending' ? 'Wait for assignment/approval' : allocation.status === 'offered' ? 'Accept or reject offer' : allocation.status === 'accepted' && allocation.payment_status !== 'paid' ? 'Pay hostel fee' : allocation.status === 'allocated' ? 'Report to warden/check-in' : 'No action required'}</div></div>
+                    </div>
+
                     {['accepted', 'offered'].includes(allocation.status) && (
                       <div className="p-4 bg-amber-50 border border-amber-200">
                         <div className="flex items-center gap-2 mb-2">

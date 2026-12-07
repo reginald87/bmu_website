@@ -143,6 +143,7 @@ const QRAttendanceScanner = lazyNamed('QRAttendanceScanner', () => import('./pag
 const FeePayment = lazyNamed('FeePayment', () => import('./pages/Portals/FeePayment'));
 const StudentProfile = lazyNamed('StudentProfile', () => import('./pages/Portals/StudentProfile'));
 const StudentClearance = lazyNamed('StudentClearance', () => import('./pages/Portals/StudentClearance'));
+const StudentClearancePrint = lazyNamed('StudentClearancePrint', () => import('./pages/Portals/StudentClearancePrint'));
 const StudentGraduation = lazyNamed('StudentGraduation', () => import('./pages/Portals/StudentGraduation'));
 const StudentHostel = lazyNamed('StudentHostel', () => import('./pages/Portals/StudentHostel'));
 const DefaulterReport = lazyNamed('DefaulterReport', () => import('./pages/Portals/DefaulterReport'));
@@ -353,6 +354,7 @@ function App() {
                       <Route path="fees" element={<FeePayment />} />
                       <Route path="profile" element={<StudentProfile />} />
                       <Route path="clearance" element={<StudentClearance />} />
+                      <Route path="clearance/print" element={<StudentClearancePrint />} />
                       <Route path="graduation" element={<StudentGraduation />} />
                       <Route path="hostel" element={<StudentHostel />} />
                       <Route path="transfers" element={<Transfers />} />

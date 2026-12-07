@@ -6223,7 +6223,7 @@ def _student_clearance_payload(user):
     now = timezone.now()
     academic_year = f"{now.year - 1}/{now.year}" if now.month < 9 else f"{now.year}/{now.year + 1}"
     semester = 'first' if now.month < 9 else 'second'
-    profile = StudentProfile.objects.filter(user=user).first()
+    profile = StudentProfile.objects.filter(user=user).select_related('user').first()
     reg = Registration.objects.filter(student=user, academic_year=academic_year, semester=semester).first()
     results = StudentResult.objects.filter(student=user, is_published=True).exists()
     fees_clear = FeeService.is_fee_clear(user, academic_year, semester)
@@ -6250,6 +6250,15 @@ def _student_clearance_payload(user):
         })
     return {
         'academic_year': academic_year, 'semester': semester,
+        'student': {
+            'name': getattr(user, 'full_name', '') or getattr(user, 'email', ''),
+            'email': getattr(user, 'email', ''),
+            'matric_number': getattr(profile, 'matric_number', '') or '',
+            'program': getattr(getattr(user, 'program', None), 'title', '') or '',
+            'department': getattr(getattr(user, 'department', None), 'name', '') or '',
+            'faculty': getattr(getattr(getattr(user, 'department', None), 'faculty', None), 'name', '') or '',
+            'level': getattr(profile, 'current_level', None),
+        },
         'completed': sum(1 for i in items if i['status'] == 'complete'), 'total': len(items),
         'items': items, 'eligible': all(i['status'] == 'complete' for i in items),
         'requests': out,
@@ -6390,8 +6399,14 @@ def _current_session():
 
 
 def _allocation_dict(a):
+    student = getattr(a, 'student', None)
+    profile = getattr(student, 'student_profile', None) if student else None
     return {
         'id': a.id,
+        'student_id': a.student_id,
+        'student_name': getattr(student, 'full_name', '') or getattr(student, 'email', '') or f'Student #{a.student_id}',
+        'student_email': getattr(student, 'email', '') or '',
+        'matric_number': getattr(profile, 'matric_number', '') or '',
         'hostel_name': a.hostel_name,
         'room_number': a.room_number,
         'bed_space': a.bed_space,
